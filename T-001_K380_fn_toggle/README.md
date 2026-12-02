@@ -3,8 +3,8 @@
 一个用于切换罗技 K380 键盘「F1–F12 标准模式 / 多媒体键模式」的桌面小工具。每次运行会在两种模式之间切换，并在终端中显示当前与目标状态。
 
 - 语言与框架：Rust 2021
-- 关键依赖：[`hidapi`](file:///d:/Projects/FutureGadgets/T-001_K380_fn_toggle/Cargo.toml)
-- 入口文件：[main.rs](file:///d:/Projects/FutureGadgets/T-001_K380_fn_toggle/src/main.rs)
+- 关键依赖：[`hidapi`](Cargo.toml)
+- 入口文件：[src/main.rs](src/main.rs)
 
 ## 原理说明
 - 通过 HID 协议向 K380 的厂商自定义接口发送特定序列，实现功能键行为的切换。
@@ -50,8 +50,8 @@ cargo build --release
   - 少量驱动栈或固件版本可能屏蔽厂商接口；建议重新配对或更新驱动后再试
 
 ## 项目结构
-- [Cargo.toml](file:///d:/Projects/FutureGadgets/T-001_K380_fn_toggle/Cargo.toml)：项目元数据与依赖
-- [src/main.rs](file:///d:/Projects/FutureGadgets/T-001_K380_fn_toggle/src/main.rs)：程序入口与核心逻辑
+- [Cargo.toml](Cargo.toml)：项目元数据与依赖
+- [src/main.rs](src/main.rs)：程序入口与核心逻辑
   - HID 设备枚举与过滤
   - 向厂商接口写入序列以切换功能键模式
   - 临时文件记录当前状态，实现“下一次运行反向切换”
