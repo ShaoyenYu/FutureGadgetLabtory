@@ -1,10 +1,10 @@
 // 组合净值图表: ECharts 实例生命周期与渲染
 import { onBeforeUnmount, ref, watch } from 'vue'
 import * as echarts from 'echarts'
-import { formatMetric } from '../utils/format'
-import { getPortfolioDrawdownInfo, getPortfolioValueKey } from '../utils/metrics'
+import { formatNav } from '../utils/format'
+import { getPortfolioDrawdownInfo, getPortfolioValueKey, getRawNavSeries } from '../utils/metrics'
 
-export const usePortfolioChart = ({ portfolioData, chartMode, theme }) => {
+export const usePortfolioChart = ({ portfolioData, chartMode, chartScale, theme }) => {
   const chartEl = ref(null)
   let chartInstance = null
 
@@ -21,20 +21,32 @@ export const usePortfolioChart = ({ portfolioData, chartMode, theme }) => {
     }
     chartInstance = echarts.init(chartEl.value)
     const dates = data.map((item) => item.date)
+    const isRaw = chartScale.value === 'raw'
+    const navName = chartMode.value === 'DWJZ' ? 'Unit NAV' : 'Cumulative NAV'
+    const funds = portfolioData.value?.funds || []
+    const hasMissingFunds = Boolean(portfolioData.value?.warnings?.length)
     const valueKey = getPortfolioValueKey(chartMode.value)
-    const values = data.map((item) => item[valueKey])
-    const lastIndex = values.length - 1
-    const lastValue = lastIndex >= 0 ? Number(values[lastIndex]) : null
-    const lastDate = lastIndex >= 0 ? dates[lastIndex] : null
-    const drawdownInfo = getPortfolioDrawdownInfo(data, chartMode.value)
-    const title = 'Portfolio Asset Value (Normalized)'
+    const values = isRaw
+      ? getRawNavSeries(dates, hasMissingFunds ? [] : funds, chartMode.value)
+      : data.map((item) => item[valueKey])
+    const lastIndex = values.findLastIndex(Number.isFinite)
+    const drawdownInfo = lastIndex >= 0 ? getPortfolioDrawdownInfo(data, chartMode.value) : null
+    const seriesName = isRaw
+      ? `${navName}${funds.length > 1 ? ' (Share-weighted)' : ' (Raw)'}`
+      : `${navName} (Normalized, base = 1)`
     const isDark = theme.value === 'dark'
     const axisColor = isDark ? '#cfd7e6' : '#1f2d3d'
     const splitColor = isDark ? '#2f3744' : '#ebeef5'
     const drawdownShade = isDark ? 'rgba(255, 125, 125, 0.16)' : 'rgba(245, 108, 108, 0.18)'
     const option = {
-      title: { text: title, left: 'center', textStyle: { color: axisColor } },
-      tooltip: { trigger: 'axis' },
+      title: {
+        text: seriesName,
+        subtext: isRaw && lastIndex < 0 ? 'No complete raw NAV data for this date range' : undefined,
+        left: 'center',
+        textStyle: { color: axisColor },
+        subtextStyle: { color: axisColor }
+      },
+      tooltip: { trigger: 'axis', valueFormatter: formatNav },
       xAxis: {
         type: 'category',
         data: dates,
@@ -51,6 +63,7 @@ export const usePortfolioChart = ({ portfolioData, chartMode, theme }) => {
       },
       series: [
         {
+          name: seriesName,
           data: values,
           type: 'line',
           smooth: true,
@@ -63,11 +76,11 @@ export const usePortfolioChart = ({ portfolioData, chartMode, theme }) => {
               { xAxis: dates[drawdownInfo.endIndex], label: { formatter: `回撤 ${drawdownInfo.days}天` } }
             ]]
           } : undefined,
-          markPoint: lastDate !== null && Number.isFinite(lastValue) ? {
+          markPoint: lastIndex >= 0 ? {
             symbol: 'circle',
             symbolSize: 8,
-            label: { show: true, color: axisColor, formatter: (params) => formatMetric(params.value) },
-            data: [{ coord: [lastDate, lastValue], value: lastValue }]
+            label: { show: true, color: axisColor, formatter: (params) => formatNav(params.value) },
+            data: [{ coord: [dates[lastIndex], values[lastIndex]], value: values[lastIndex] }]
           } : undefined
         }
       ],
@@ -90,9 +103,7 @@ export const usePortfolioChart = ({ portfolioData, chartMode, theme }) => {
     }
   }
 
-  watch(chartMode, () => {
-    rerenderChart()
-  })
+  watch([chartMode, chartScale], rerenderChart)
 
   // window 的 resize 监听由调用方在 onMounted 末尾添加, 这里负责移除
   onBeforeUnmount(() => {

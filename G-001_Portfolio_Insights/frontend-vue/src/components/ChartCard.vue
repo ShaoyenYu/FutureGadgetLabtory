@@ -9,20 +9,42 @@ defineProps({
 <template>
   <div class="chart-card">
     <div class="chart-toolbar">
-      <button
-        class="chip"
-        :class="{ active: state.chartMode === 'LJJZ' }"
-        @click="state.chartMode = 'LJJZ'"
-      >
-        Cumulate
-      </button>
-      <button
-        class="chip"
-        :class="{ active: state.chartMode === 'DWJZ' }"
-        @click="state.chartMode = 'DWJZ'"
-      >
-        Net
-      </button>
+      <div class="chart-controls" role="group" aria-label="NAV type">
+        <button
+          class="chip"
+          :class="{ active: state.chartMode === 'LJJZ' }"
+          :aria-pressed="state.chartMode === 'LJJZ'"
+          @click="state.chartMode = 'LJJZ'"
+        >
+          Cumulative NAV
+        </button>
+        <button
+          class="chip"
+          :class="{ active: state.chartMode === 'DWJZ' }"
+          :aria-pressed="state.chartMode === 'DWJZ'"
+          @click="state.chartMode = 'DWJZ'"
+        >
+          Unit NAV
+        </button>
+      </div>
+      <div class="chart-controls chart-scale-controls" role="group" aria-label="Chart scale">
+        <button
+          class="chip"
+          :class="{ active: state.chartScale === 'normalized' }"
+          :aria-pressed="state.chartScale === 'normalized'"
+          @click="state.chartScale = 'normalized'"
+        >
+          Normalized
+        </button>
+        <button
+          class="chip"
+          :class="{ active: state.chartScale === 'raw' }"
+          :aria-pressed="state.chartScale === 'raw'"
+          @click="state.chartScale = 'raw'"
+        >
+          Raw NAV
+        </button>
+      </div>
       <div class="chart-metrics">
         <div>
           Return Ratio:

@@ -29,9 +29,7 @@ const getMeanStd = (returns) => {
 export const getLatestEntry = (entries, targetDate) => {
   if (!entries || !entries.length) return null
   const sorted = entries.slice().sort((a, b) => a.date.localeCompare(b.date))
-  if (!targetDate) return sorted[sorted.length - 1]
-  const filtered = sorted.filter((entry) => entry.date <= targetDate)
-  return filtered.length ? filtered[filtered.length - 1] : sorted[sorted.length - 1]
+  return sorted.findLast((entry) => !targetDate || entry.date <= targetDate) ?? null
 }
 
 // 区间内无数据时回退为全部数据
@@ -110,6 +108,30 @@ export const getPortfolioSeries = (data, chartMode) => {
     .map((item) => item[key])
     .filter(isNumeric)
     .map((value) => Number(value))
+}
+
+// Raw NAV is per share. Leave a gap instead of averaging an incomplete basket.
+export const getRawNavSeries = (dates, funds, chartMode) => {
+  const navKey = chartMode === 'DWJZ' ? 'value' : 'cumulative_value'
+  const holdings = funds.map(({ data, shares }) => ({
+    shares,
+    navByDate: new Map(data.map((entry) => [entry.date, entry[navKey]]))
+  }))
+  const totalShares = holdings.reduce((sum, holding) => sum + holding.shares, 0)
+  return dates.map((date) => {
+    if (!totalShares) return null
+    if (holdings.length === 1) {
+      const nav = holdings[0].navByDate.get(date)
+      return Number.isFinite(nav) ? nav : null
+    }
+    let weightedNav = 0
+    for (const { shares, navByDate } of holdings) {
+      const nav = navByDate.get(date)
+      if (!Number.isFinite(nav)) return null
+      weightedNav += nav * shares
+    }
+    return weightedNav / totalShares
+  })
 }
 
 export const getPortfolioMetrics = (values) => {

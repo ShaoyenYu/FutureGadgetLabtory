@@ -51,6 +51,11 @@ export const formatMetric = (value) => {
   return Number(value).toFixed(3)
 }
 
+export const formatNav = (value) => {
+  if (isMissing(value)) return '-'
+  return Number(value).toFixed(4)
+}
+
 const getSignClass = (value, positiveClass, negativeClass) => {
   if (isMissing(value)) return ''
   if (value > 0) return positiveClass

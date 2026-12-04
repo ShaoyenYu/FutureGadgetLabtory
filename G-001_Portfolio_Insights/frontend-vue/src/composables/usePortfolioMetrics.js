@@ -1,5 +1,5 @@
 // 基金级与组合级指标的响应式派生
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { getCodeKey, toActiveItems } from '../utils/items'
 import {
   getEntriesInRange,
@@ -12,22 +12,15 @@ import {
 } from '../utils/metrics'
 
 export const usePortfolioMetrics = ({ portfolioData, portfolioItems, startDate, endDate, chartMode }) => {
-  const fundUnitValueMap = ref({})
-
-  // 非 computed: 由调用方在特定时机触发
-  const updateFundUnitValues = () => {
-    const funds = portfolioData.value?.funds || []
-    const map = {}
-    funds.forEach((fund) => {
-      const entry = getLatestEntry(fund.data || [], endDate.value)
-      if (!entry || !entry.value) {
-        map[fund.code] = null
-        return
-      }
-      map[fund.code] = entry.value
+  const fundNavEntryMap = computed(() => Object.fromEntries(
+    (portfolioData.value?.funds || []).map((fund) => {
+      const entry = getLatestEntry(fund.data, endDate.value)
+      return [fund.code, entry && (!startDate.value || entry.date >= startDate.value) ? entry : null]
     })
-    fundUnitValueMap.value = map
-  }
+  ))
+  const fundUnitValueMap = computed(() => Object.fromEntries(
+    Object.entries(fundNavEntryMap.value).map(([code, entry]) => [code, entry?.value ?? null])
+  ))
 
   // 对每只基金的区间内数据套用 calculate, 得到 { code: result }
   const mapFundsInRange = (calculate) => {
@@ -88,8 +81,8 @@ export const usePortfolioMetrics = ({ portfolioData, portfolioItems, startDate, 
   })
 
   return {
+    fundNavEntryMap,
     fundUnitValueMap,
-    updateFundUnitValues,
     portfolioMetrics,
     portfolioSummary,
     getFundReturnRate,

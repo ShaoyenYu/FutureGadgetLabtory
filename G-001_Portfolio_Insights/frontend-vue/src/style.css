@@ -123,33 +123,17 @@ body {
   color: var(--text);
 }
 
-.date-field .date-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--border);
+.date-field .date-input {
+  min-width: 0;
   border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--input-bg);
+  font-size: 14px;
+  cursor: pointer;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-.date-field .date-control:focus-within {
+.date-field .date-input:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.2);
-}
-
-.date-field .date-icon {
-  color: var(--muted);
-}
-
-.date-field .date-input {
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 14px;
-  width: 100%;
 }
 
 .primary {
@@ -293,6 +277,13 @@ body {
   word-break: break-all;
 }
 
+.nav-date {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  word-break: normal;
+}
+
 .table-header {
   display: inline-flex;
   align-items: center;
@@ -375,9 +366,21 @@ body {
 
 .chart-toolbar {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 12px;
   padding: 6px 8px 10px;
   align-items: center;
+}
+
+.chart-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chart-scale-controls {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 12px;
 }
 
 .chip {

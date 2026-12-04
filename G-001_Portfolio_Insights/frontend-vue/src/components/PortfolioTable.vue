@@ -3,6 +3,7 @@ import {
   formatAmount,
   formatDrawdownDays,
   formatMetric,
+  formatNav,
   formatReturnPercent,
   formatReturnPercentAbs,
   getReturnClass,
@@ -84,7 +85,12 @@ const columns = [
         <span v-else>{{ state.fundNameMap[getCodeKey(entry.item)] || '-' }}</span>
       </div>
       <div class="portfolio-meta">
-        {{ formatMetric(state.fundUnitValueMap[getCodeKey(entry.item)]) }}
+        {{ formatNav(state.fundNavEntryMap[getCodeKey(entry.item)]?.value) }}
+        <time
+          v-if="state.fundNavEntryMap[getCodeKey(entry.item)]"
+          class="nav-date"
+          :datetime="state.fundNavEntryMap[getCodeKey(entry.item)].date"
+        >{{ state.fundNavEntryMap[getCodeKey(entry.item)].date }}</time>
       </div>
       <div class="portfolio-meta">
         {{ state.showTotalAmount ? formatAmount(state.getFundAmount(entry.item)) : '***' }}

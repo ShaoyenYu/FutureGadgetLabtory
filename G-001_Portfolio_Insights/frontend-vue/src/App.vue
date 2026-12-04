@@ -29,6 +29,7 @@ const debugInfo = ref(null)
 const portfolioData = ref(null)
 const warnings = ref([])
 const chartMode = ref('LJJZ')
+const chartScale = ref('normalized')
 const showTotalAmount = ref(true)
 const sortKey = ref('')
 const sortOrder = ref('')
@@ -42,10 +43,10 @@ const { fundNameMap, fundNameUrlMap, fetchFundNames, pruneFundNames } = useFundN
   getCurrentCodes: () => getValidCodes(portfolioItems.value),
   onFetched: () => savePortfolio()
 })
-const { setChartEl, renderChart, rerenderChart, handleResize } = usePortfolioChart({ portfolioData, chartMode, theme })
+const { setChartEl, renderChart, rerenderChart, handleResize } = usePortfolioChart({ portfolioData, chartMode, chartScale, theme })
 const {
+  fundNavEntryMap,
   fundUnitValueMap,
-  updateFundUnitValues,
   portfolioMetrics,
   portfolioSummary,
   getFundReturnRate,
@@ -150,7 +151,6 @@ const importCsv = (eventOrFile) => {
       suppressFundNameWatch.value = true
       portfolioItems.value = items
       fetchFundNames()
-      updateFundUnitValues()
       savePortfolio()
       setTimeout(() => {
         suppressFundNameWatch.value = false
@@ -185,7 +185,6 @@ const fetchData = async () => {
       return
     }
     portfolioData.value = response.data
-    updateFundUnitValues()
     await nextTick()
     renderChart(data)
   } catch (err) {
@@ -215,7 +214,6 @@ const clearItems = () => {
   warnings.value = []
   error.value = ''
   fetchFundNames()
-  updateFundUnitValues()
 }
 
 // ---------- 生命周期与监听 ----------
@@ -268,18 +266,13 @@ watch(portfolioItems, (nextItems) => {
       fetchFundNames(missing)
     }
   }
-  updateFundUnitValues()
   lastCodeSnapshot.value = nextCodeList
 }, { deep: true })
-
-watch(endDate, () => {
-  updateFundUnitValues()
-})
 
 // ---------- 子组件视图状态 ----------
 // 每个对象只创建一次: 子组件自行读取字段, 依赖记在子组件上, App 不因此重渲染
 const headerState = reactive({ theme, toggleTheme })
-const chartState = reactive({ chartMode, metrics: portfolioMetrics, setChartEl })
+const chartState = reactive({ chartMode, chartScale, metrics: portfolioMetrics, setChartEl })
 const formState = reactive({ startDate, endDate, loading, calculate: fetchData })
 const summaryState = reactive({ summary: portfolioSummary, showTotalAmount })
 const tableState = reactive({
@@ -292,7 +285,7 @@ const tableState = reactive({
   columnStyle,
   startResize,
   fundNameMap,
-  fundUnitValueMap,
+  fundNavEntryMap,
   getFundAmount,
   getFundReturnRate,
   getFundSharpe,
