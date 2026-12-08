@@ -11,8 +11,8 @@ const defaultColumnWidths = {
   return: 110,
   sharpe: 110,
   mdd: 120,
-  mddDuration: 110,
-  action: 80
+  mddDuration: 150,
+  action: 48
 }
 
 const minColumnWidths = {
@@ -24,8 +24,8 @@ const minColumnWidths = {
   return: 90,
   sharpe: 90,
   mdd: 90,
-  mddDuration: 90,
-  action: 60
+  mddDuration: 130,
+  action: 40
 }
 
 export const useColumnResize = () => {

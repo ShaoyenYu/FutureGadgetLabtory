@@ -64,7 +64,7 @@ body {
 }
 
 .page {
-  max-width: 1100px;
+  max-width: min(1680px, 100%);
   margin: 0 auto;
   padding: 24px;
 }
@@ -159,7 +159,8 @@ body {
   margin-top: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  overflow-x: visible;
 }
 
 .portfolio-summary {
@@ -192,16 +193,33 @@ body {
 .portfolio-toolbar {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
+  margin-bottom: 8px;
 }
 
 .sort-order {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
   border: 1px solid var(--border);
   background: var(--chip-bg);
   color: var(--text);
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
   cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.sort-order:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .import-label {
@@ -216,6 +234,22 @@ body {
   cursor: pointer;
 }
 
+.portfolio-head {
+  font-size: 13px;
+  color: var(--muted);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.portfolio-row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.portfolio-row:hover {
+  background: rgba(127, 127, 127, 0.06);
+}
+
 .portfolio-head,
 .portfolio-row {
   display: grid;
@@ -225,6 +259,7 @@ body {
 }
 
 .sort-header {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -263,6 +298,9 @@ body {
 }
 
 .portfolio-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
@@ -332,7 +370,8 @@ body {
 .delete-button {
   border: none;
   background: transparent;
-  padding: 0;
+  justify-self: center;
+  padding: 4px 8px;
   color: var(--muted);
   font-size: 16px;
   line-height: 1;
@@ -349,6 +388,7 @@ body {
 
 .add {
   align-self: flex-start;
+  margin-top: 12px;
   border: 1px dashed var(--primary);
   color: var(--primary);
   background: var(--chip-bg);
