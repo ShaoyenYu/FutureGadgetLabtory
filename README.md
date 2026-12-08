@@ -55,6 +55,12 @@
   - 快速开始：在目录内执行 `cargo build --release` 后运行生成的可执行文件
   - 文档：[T-001_K380_fn_toggle/README.md](T-001_K380_fn_toggle/README.md)
 
+- **T-002 CMB Fund Exporter（招行基金历史交易导出器）**
+  - 功能：通过 ADB + Windows WinRT 内存流离线 OCR 采集招行 App 基金历史交易明细并同步飞书电子表格
+  - 技术栈：PowerShell 5.1 (WinRT OCR) + Python + ADB + `lark-cli`
+  - 快速开始：先运行 `python T-002_CMB_Fund_Exporter/run_export.py --self-test` 与 `--preflight`
+  - 文档：[T-002_CMB_Fund_Exporter/README.md](T-002_CMB_Fund_Exporter/README.md)
+
 ### X 系列（创意交互 / 游戏实验）
 - **X-001 DuoSnake（双人贪吃蛇）**
   - 功能：支持双人本地同屏对战/合作、HP 与复活机制、动态炸弹陷阱与糖果可爱像素风的跨端贪吃蛇游戏
