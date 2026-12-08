@@ -4,6 +4,7 @@ import { postPortfolio } from './api/client'
 import AppHeader from './components/AppHeader.vue'
 import ChartCard from './components/ChartCard.vue'
 import DebugPanel from './components/DebugPanel.vue'
+import FundSearch from './components/FundSearch.vue'
 import PortfolioForm from './components/PortfolioForm.vue'
 import PortfolioSummary from './components/PortfolioSummary.vue'
 import PortfolioTable from './components/PortfolioTable.vue'
@@ -304,6 +305,7 @@ const tableState = reactive({
 <template>
   <div class="page">
     <AppHeader :state="headerState" />
+    <FundSearch />
     <ChartCard :state="chartState" />
     <div class="panel">
       <PortfolioForm :state="formState" />

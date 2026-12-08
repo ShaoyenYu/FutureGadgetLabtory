@@ -1,10 +1,12 @@
 import asyncio
 from typing import List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from httpx import TimeoutException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from clients.fund_search import FundSearchError, search_funds
 from util.eastmoney import get_fund_name_from_api
 
 router = APIRouter()
@@ -12,6 +14,19 @@ router = APIRouter()
 
 class FundNameBatchRequest(BaseModel):
     codes: List[str]
+
+
+@router.get("/api/fund-search")
+async def get_fund_search(q: str = Query(min_length=1, max_length=64)):
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="请输入基金代码或名称。")
+    try:
+        return {"results": await search_funds(query)}
+    except TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="东方财富搜索超时，请重试。") from exc
+    except FundSearchError as exc:
+        raise HTTPException(status_code=502, detail="暂时无法从东方财富获取搜索结果，请重试。") from exc
 
 
 @router.get("/api/fund-name/{code}")
