@@ -101,39 +101,11 @@ body {
 }
 
 .form {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  align-items: end;
-}
-
-.field {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 14px;
-}
-
-.field input {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  outline: none;
-  background: var(--input-bg);
-  color: var(--text);
-}
-
-.date-field .date-input {
-  min-width: 0;
-  border-radius: 8px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.date-field .date-input:focus {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.2);
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .primary {
@@ -515,9 +487,6 @@ body {
 }
 
 @media (max-width: 960px) {
-  .form {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .portfolio-head,
   .portfolio-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -525,9 +494,6 @@ body {
 }
 
 @media (max-width: 640px) {
-  .form {
-    grid-template-columns: 1fr;
-  }
   .portfolio-head,
   .portfolio-row,
   .summary-row {

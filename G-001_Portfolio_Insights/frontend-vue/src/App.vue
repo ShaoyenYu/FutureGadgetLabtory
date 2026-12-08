@@ -15,6 +15,7 @@ import { usePortfolioMetrics } from './composables/usePortfolioMetrics'
 import { usePortfolioSort } from './composables/usePortfolioSort'
 import { useTheme } from './composables/useTheme'
 import { downloadCsv, parsePortfolioCsv, readTextFile, serializePortfolioCsv } from './utils/csv'
+import { getPresetRange } from './utils/dateRange'
 import { formatDate, toDateMs } from './utils/format'
 import { getCodeKey, getValidCodes, isFundCode, toActiveItems, toStoredItems } from './utils/items'
 import { readFundNameCache, readFundNameUrlCache, readPortfolio, writePortfolio } from './utils/storage'
@@ -69,11 +70,9 @@ const { sortedPortfolioItems, toggleSort } = usePortfolioSort({
 
 // ---------- 日期 ----------
 const initDates = () => {
-  const today = new Date()
-  const lastYear = new Date()
-  lastYear.setFullYear(today.getFullYear() - 1)
-  startDate.value = formatDate(lastYear)
-  endDate.value = formatDate(today)
+  const { start, end } = getPresetRange('1M')
+  startDate.value = start
+  endDate.value = end
 }
 
 const normalizeDateRange = () => {
@@ -96,8 +95,6 @@ const loadSavedPortfolio = () => {
     if (Array.isArray(data.items) && data.items.length) {
       portfolioItems.value = toStoredItems(data.items)
     }
-    if (data.start_date) startDate.value = data.start_date
-    if (data.end_date) endDate.value = data.end_date
     if (data.sort_key) sortKey.value = data.sort_key
     if (data.sort_order) sortOrder.value = data.sort_order
     if (data.fund_name_cache && typeof data.fund_name_cache === 'object') {
@@ -163,6 +160,8 @@ const importCsv = (eventOrFile) => {
 }
 
 // ---------- 数据请求与条目操作 ----------
+let latestRequestId = 0
+
 const fetchData = async () => {
   const items = toActiveItems(portfolioItems.value)
   if (!items.length) {
@@ -170,6 +169,7 @@ const fetchData = async () => {
     return
   }
   savePortfolio()
+  const requestId = ++latestRequestId
   loading.value = true
   error.value = ''
   debugInfo.value = null
@@ -177,6 +177,7 @@ const fetchData = async () => {
   warnings.value = []
   try {
     const response = await postPortfolio({ items, startDate: startDate.value, endDate: endDate.value })
+    if (requestId !== latestRequestId) return
     const data = response.data?.portfolio?.data || []
     debugInfo.value = response.data?.debug_info || null
     warnings.value = response.data?.warnings || []
@@ -188,6 +189,7 @@ const fetchData = async () => {
     await nextTick()
     renderChart(data)
   } catch (err) {
+    if (requestId !== latestRequestId) return
     const details = err?.response?.data?.details || []
     if (details.length) {
       error.value = `${err?.response?.data?.error || 'Request failed'}: ${details.map((item) => `${item.code}: ${item.error}`).join(', ')}`
@@ -195,7 +197,7 @@ const fetchData = async () => {
       error.value = err?.response?.data?.error || err?.message || 'Request failed'
     }
   } finally {
-    loading.value = false
+    if (requestId === latestRequestId) loading.value = false
   }
 }
 
