@@ -140,7 +140,7 @@ def classify_trade_category(raw_trade_type: str) -> str:
     t = (raw_trade_type or "").strip()
     if t in ("定时定额投资", "定投") or "定投" in t or "定时定额" in t:
         return "dca"
-    if t in ("申购", "普通申购", "认购", "买入") or "申购" in t or "认购" in t:
+    if t in ("申购", "普通申购", "认购", "买入", "购买") or "申购" in t or "认购" in t or "购买" in t:
         return "purchase"
     if t in ("赎回", "普通赎回", "快速赎回", "卖出") or "赎回" in t:
         return "redeem"
