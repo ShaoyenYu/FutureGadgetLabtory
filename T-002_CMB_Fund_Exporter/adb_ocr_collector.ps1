@@ -198,13 +198,15 @@ if ($SelfTestOcr) {
 }
 
 function Find-AdbPath {
+    if ($env:ADB_PATH -and (Test-Path $env:ADB_PATH)) { return $env:ADB_PATH }
     $cmd = Get-Command adb -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     $candidates = @(
         "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
         "C:\platform-tools\adb.exe",
         "$env:USERPROFILE\scoop\apps\adb\current\platform-tools\adb.exe",
-        "$env:USERPROFILE\Downloads\platform-tools\adb.exe"
+        "$env:USERPROFILE\Downloads\platform-tools\adb.exe",
+        "D:\Tools\WechatMiniProgramSDK\微信web开发者工具\bin\adb-win\adb.exe"
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { return $c }

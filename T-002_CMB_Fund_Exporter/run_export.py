@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import csv
 import json
 from pathlib import Path
 import re
@@ -178,6 +179,31 @@ def run_self_test() -> int:
     )
     assert len(rows) == 2 and rows[0][0] == "交易状态" and isinstance(rows[1][2], float) and isinstance(rows[1][9], str)
 
+    # 4b. Local CSV exporter assertion (UTF-8 BOM, deduplicated, 22-digit contract preserved)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        j_path = td_path / "sample.jsonl"
+        c_path = td_path / "sample.csv"
+        sample_rec = {
+            "交易状态": "成功",
+            "币种": "人民币",
+            "净值": "1.2345",
+            "确认份额": "80.92",
+            "确认费用": "0.12",
+            "确认日期": "2026-12-07",
+            "交易产品": "测试A",
+            "委托类型": "定时定额投资",
+            "交易日期": "2026-12-04",
+            "合同号": "9900000000000000000001",
+        }
+        j_path.write_text(json.dumps(sample_rec, ensure_ascii=False) + "\n", encoding="utf-8")
+        cnt = export_jsonl_to_csv([j_path], c_path)
+        assert cnt == 1
+        csv_lines = c_path.read_text(encoding="utf-8-sig").splitlines()
+        assert len(csv_lines) == 2 and "9900000000000000000001" in csv_lines[1]
+
     # 5. Live PowerShell WinRT In-Memory OCR Self-Test
     ps = run_ps1(["-SelfTestOcr"])
     if ps.returncode != 0:
@@ -188,6 +214,21 @@ def run_self_test() -> int:
     assert ocr_stat.get("ok") is True, ocr_stat
     print(json.dumps({"self_test": "PASS", "python_checks": 11, "winrt_ocr": ocr_stat}, ensure_ascii=False))
     return 0
+
+
+def export_jsonl_to_csv(jsonl_paths: list[Path], out_csv: Path) -> int:
+    """Export deduplicated JSONL records to a UTF-8-BOM CSV file."""
+    sys.path.insert(0, str(ROOT))
+    import feishu_sheet_sync  # noqa: E402
+
+    records = feishu_sheet_sync.load_jsonl(jsonl_paths)
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    with out_csv.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(feishu_sheet_sync.HEADERS)
+        for rec in records:
+            writer.writerow([str(rec.get(h, "") or "") for h in feishu_sheet_sync.HEADERS])
+    return len(records)
 
 
 def summarize_jsonl(path: Path) -> dict:
@@ -229,7 +270,11 @@ def main() -> int:
     parser.add_argument("--start-date", help="Inclusive confirm start date (yyyy-MM-dd)")
     parser.add_argument("--end-date", help="Inclusive confirm end date (yyyy-MM-dd)")
     parser.add_argument("--out-jsonl", help="JSONL cache path for collected records")
+    parser.add_argument("--out-csv", help="Optional local CSV output path (UTF-8 with BOM)")
+    parser.add_argument("--export-csv-only", action="store_true", help="Convert existing --out-jsonl / --extra-jsonl to --out-csv without running ADB")
     parser.add_argument("--max-records", type=int, default=0)
+    parser.add_argument("--max-seek-pages", type=int, default=0)
+    parser.add_argument("--max-scan-pages", type=int, default=0)
     parser.add_argument("--pull-to-refresh", action="store_true")
     parser.add_argument("--spreadsheet-token", help="Optional Feishu spreadsheet token to sync")
     parser.add_argument("--tab-title", help="Worksheet tab title for extracted range")
@@ -251,6 +296,17 @@ def main() -> int:
     if args.summarize:
         print(json.dumps(summarize_jsonl(Path(args.summarize)), ensure_ascii=False, indent=2))
         return 0
+    if args.export_csv_only:
+        if not args.out_csv:
+            parser.error("--out-csv is required with --export-csv-only")
+        src_paths = [Path(p) for p in args.extra_jsonl]
+        if args.out_jsonl:
+            src_paths.append(Path(args.out_jsonl))
+        if not src_paths:
+            parser.error("--out-jsonl or --extra-jsonl is required with --export-csv-only")
+        written = export_jsonl_to_csv(src_paths, Path(args.out_csv))
+        print(json.dumps({"csv": args.out_csv, "rows": written}, ensure_ascii=False))
+        return 0
 
     if not args.start_date or not args.end_date:
         parser.error("--start-date and --end-date are required unless using --self-test / --preflight / --summarize")
@@ -268,6 +324,10 @@ def main() -> int:
     ]
     if args.max_records > 0:
         ps_args.extend(["-MaxRecords", str(args.max_records)])
+    if args.max_seek_pages > 0:
+        ps_args.extend(["-MaxSeekPages", str(args.max_seek_pages)])
+    if args.max_scan_pages > 0:
+        ps_args.extend(["-MaxScanPages", str(args.max_scan_pages)])
     if args.pull_to_refresh:
         ps_args.append("-PullToRefresh")
 
@@ -281,6 +341,10 @@ def main() -> int:
         return proc.returncode
 
     summary = summarize_jsonl(out_jsonl)
+    if args.out_csv:
+        all_paths = [Path(p) for p in args.extra_jsonl] + [out_jsonl]
+        summary["csv"] = args.out_csv
+        summary["csv_rows"] = export_jsonl_to_csv(all_paths, Path(args.out_csv))
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
     if args.spreadsheet_token:
