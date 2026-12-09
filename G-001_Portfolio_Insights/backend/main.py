@@ -5,7 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from api.fund_data import router as fund_router
+from api.fund_holdings import router as fund_holdings_router
 from api.fund_info import router as fund_name_router
+from api.fund_ledger import router as fund_ledger_router
 
 app = FastAPI()
 
@@ -20,6 +22,8 @@ app.add_middleware(
 
 app.include_router(fund_router)
 app.include_router(fund_name_router)
+app.include_router(fund_holdings_router)
+app.include_router(fund_ledger_router)
 frontend_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend-vue", "dist")
 
 if os.path.exists(frontend_path):

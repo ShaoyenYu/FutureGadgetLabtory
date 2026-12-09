@@ -13,3 +13,11 @@ export const getFundSearch = (query, signal) => axios.get('/api/fund-search', {
   params: { q: query },
   signal
 })
+
+export const getLedgerSummary = (params) => axios.get('/api/ledger/summary', { params })
+
+export const getLedgerTransactions = (params) => axios.get('/api/ledger/transactions', { params })
+
+export const getLedgerFundChart = (fundId, params) => axios.get(`/api/ledger/fund/${encodeURIComponent(fundId)}/chart`, { params })
+
+export const postLedgerSync = () => axios.post('/api/ledger/sync')

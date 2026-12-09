@@ -5,6 +5,8 @@ import AppHeader from './components/AppHeader.vue'
 import ChartCard from './components/ChartCard.vue'
 import DebugPanel from './components/DebugPanel.vue'
 import FundSearch from './components/FundSearch.vue'
+import FundLedgerTab from './components/FundLedgerTab.vue'
+import HoldingsAnalysis from './components/HoldingsAnalysis.vue'
 import PortfolioForm from './components/PortfolioForm.vue'
 import PortfolioSummary from './components/PortfolioSummary.vue'
 import PortfolioTable from './components/PortfolioTable.vue'
@@ -22,6 +24,11 @@ import { getCodeKey, getValidCodes, isFundCode, toActiveItems, toStoredItems } f
 import { readFundNameCache, readFundNameUrlCache, readPortfolio, writePortfolio } from './utils/storage'
 
 // ---------- 状态 ----------
+const activeTab = ref(localStorage.getItem('g001_active_tab') || 'portfolio')
+watch(activeTab, (val) => {
+  localStorage.setItem('g001_active_tab', val)
+})
+
 const portfolioItems = ref([{ code: '015202', shares: 100 }])
 const startDate = ref('')
 const endDate = ref('')
@@ -305,15 +312,73 @@ const tableState = reactive({
 <template>
   <div class="page">
     <AppHeader :state="headerState" />
-    <FundSearch />
-    <ChartCard :state="chartState" />
-    <div class="panel">
-      <PortfolioForm :state="formState" />
-      <PortfolioSummary :state="summaryState" />
-      <PortfolioTable :state="tableState" />
-      <div v-if="error" class="error">{{ error }}</div>
+    <div class="nav-tabs">
+      <button
+        class="nav-tab-btn"
+        :class="{ active: activeTab === 'portfolio' }"
+        @click="activeTab = 'portfolio'"
+      >
+        组合洞察
+      </button>
+      <button
+        class="nav-tab-btn"
+        :class="{ active: activeTab === 'ledger' }"
+        @click="activeTab = 'ledger'"
+      >
+        交易与持仓账本
+      </button>
     </div>
-    <WarningPanel v-if="warnings.length" :warnings="warnings" />
-    <DebugPanel v-if="debugInfo" :info="debugInfo" />
+
+    <template v-if="activeTab === 'portfolio'">
+      <FundSearch />
+      <ChartCard :state="chartState" />
+      <div class="panel">
+        <PortfolioForm :state="formState" />
+        <PortfolioSummary :state="summaryState" />
+        <PortfolioTable :state="tableState" />
+        <div v-if="error" class="error">{{ error }}</div>
+      </div>
+      <HoldingsAnalysis
+        :portfolio-items="portfolioItems"
+        :fund-name-map="fundNameMap"
+        :fund-unit-value-map="fundUnitValueMap"
+        :show-total-amount="showTotalAmount"
+        :theme="theme"
+      />
+      <WarningPanel v-if="warnings.length" :warnings="warnings" />
+      <DebugPanel v-if="debugInfo" :info="debugInfo" />
+    </template>
+
+    <FundLedgerTab v-else :theme="theme" />
   </div>
 </template>
+
+<style scoped>
+.nav-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.nav-tab-btn {
+  background: var(--chip-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 18px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nav-tab-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.nav-tab-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+</style>
