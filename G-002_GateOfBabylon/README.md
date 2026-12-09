@@ -57,7 +57,13 @@ python eastmoney/seed_fund_info.py --config eastmoney/config.yaml
 python eastmoney/seed_fund_nav_daily.py --config eastmoney/config.yaml --start-date 2026-02-09 --end-date 2026-02-13
 ```
 
-### 3. 全量或自定义并发参数抓取
+### 3. 按自然月逐月抓取（长区间推荐）
+`--split-by-month` 把日期区间拆成自然月逐月抓取入库，每月独立输出 `done` 统计：
+```bash
+python eastmoney/seed_fund_nav_daily.py --config eastmoney/config.yaml --start-date 2026-01-01 --end-date 2026-12-31 --split-by-month
+```
+
+### 4. 全量或自定义并发参数抓取
 `seed_fund_nav_daily.py` 支持通过 `--batch-size`（默认 200）、`--concurrency`（默认 20）、`--write-concurrency`（默认 5）、`--write-chunk-size`（默认 2000）、`--workers`（默认 10）调节抓取与写入并发度：
 ```bash
 python eastmoney/seed_fund_nav_daily.py --config eastmoney/config.yaml --start-date 2020-01-01 --end-date 2026-02-24 --workers 10 --concurrency 20
@@ -65,4 +71,4 @@ python eastmoney/seed_fund_nav_daily.py --config eastmoney/config.yaml --start-d
 
 ## 数据表说明
 - `public.fund_info`：基金代码与名称（主键：`fund_id`）
-- `public.fund_nav_daily`：每日单位净值与累计净值（主键：`fund_id`, `nav_date`）
+- `public.fund_nav`：每日单位净值与累计净值（主键：`fund_id`, `date`；净值 `NUMERIC(14, 4)`）。由早期的 `fund_nav_daily` 改名而来，DDL 见 `schema/fund_nav_daily.sql`

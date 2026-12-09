@@ -3,6 +3,7 @@ import datetime
 import json
 import math
 import re
+import ssl
 from typing import Dict, List, Tuple, Any, Optional
 
 import httpx
@@ -20,6 +21,9 @@ NAV_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Host": "api.fund.eastmoney.com"
 }
+# 复用同一个 SSL 上下文：每个 AsyncClient 单独创建 SSLContext 约 1.5s 且持有 GIL，会把并发请求串行化
+_SSL_CONTEXT = httpx.create_ssl_context()
+
 class FundNavQuery(BaseModel):
     code: str
     start_date: Optional[datetime.date] = None
@@ -119,54 +123,61 @@ async def _fetch_nav_page(
             raise ValueError(f"API返回错误 (第{page}页): {err_msg} (错误码: {err_code})")
         return data
 
-async def _collect_nav_list(query: FundNavQuery) -> List[Dict[str, Any]]:
+def new_nav_client(max_connections: int = 20) -> httpx.AsyncClient:
+    """批量抓取时复用同一个连接池，避免每只基金新建连接被服务端拒绝（All connection attempts failed）。"""
+    limits = httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections)
+    return httpx.AsyncClient(timeout=10.0, headers=NAV_HEADERS, verify=_SSL_CONTEXT, limits=limits)
+
+async def _collect_nav_list(query: FundNavQuery, client: Optional[httpx.AsyncClient] = None) -> List[Dict[str, Any]]:
+    if client is None:
+        async with new_nav_client() as own_client:
+            return await _collect_nav_list(query, own_client)
     s_date = query.start_date.strftime("%Y-%m-%d") if query.start_date else ""
     e_date = query.end_date.strftime("%Y-%m-%d") if query.end_date else ""
-    async with httpx.AsyncClient(timeout=10.0, headers=NAV_HEADERS) as client:
+    try:
+        first_params = {
+            "fundCode": query.code,
+            "pageIndex": 1,
+            "pageSize": query.page_size,
+            "startDate": s_date,
+            "endDate": e_date,
+        }
+        first_response = await client.get(NAV_BASE_URL, params=first_params)
+        first_response.raise_for_status()
         try:
-            first_params = {
-                "fundCode": query.code,
-                "pageIndex": 1,
-                "pageSize": query.page_size,
-                "startDate": s_date,
-                "endDate": e_date,
-            }
-            first_response = await client.get(NAV_BASE_URL, params=first_params)
-            first_response.raise_for_status()
-            try:
-                first_data = first_response.json()
-            except ValueError as e:
-                raise ValueError(f"响应数据不是有效的JSON: {e}")
-            err_code = first_data.get("ErrCode")
-            err_msg = first_data.get("ErrMsg", "")
-            if err_code is not None and err_code != 0:
-                raise ValueError(f"API返回错误: {err_msg} (错误码: {err_code})")
-            total_count = first_data.get("TotalCount", 0)
-            if total_count == 0:
-                return []
-            total_pages = math.ceil(total_count / query.page_size) if total_count else 0
-            all_data: List[Dict[str, Any]] = []
-            all_data.extend(first_data.get("Data", {}).get("LSJZList") or [])
-            if total_pages > 1:
-                semaphore = asyncio.Semaphore(query.max_concurrency)
-                tasks = [
-                    _fetch_nav_page(client, semaphore, query, page, s_date, e_date)
-                    for page in range(2, total_pages + 1)
-                ]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-                page_errors = []
-                for result in results:
-                    if isinstance(result, Exception):
-                        page_errors.append(str(result))
-                        continue
-                    all_data.extend(result.get("Data", {}).get("LSJZList") or [])
-                if page_errors:
-                    raise ValueError("; ".join(page_errors))
-            if not all_data:
-                raise ValueError("No data found.")
-            return all_data
-        except httpx.HTTPError as e:
-            raise ValueError(f"网络请求失败: {e}")
+            first_data = first_response.json()
+        except ValueError as e:
+            raise ValueError(f"响应数据不是有效的JSON: {e}")
+        err_code = first_data.get("ErrCode")
+        err_msg = first_data.get("ErrMsg", "")
+        if err_code is not None and err_code != 0:
+            raise ValueError(f"API返回错误: {err_msg} (错误码: {err_code})")
+        total_count = first_data.get("TotalCount", 0)
+        if total_count == 0:
+            return []
+        total_pages = math.ceil(total_count / query.page_size) if total_count else 0
+        all_data: List[Dict[str, Any]] = []
+        all_data.extend(first_data.get("Data", {}).get("LSJZList") or [])
+        if total_pages > 1:
+            semaphore = asyncio.Semaphore(query.max_concurrency)
+            tasks = [
+                _fetch_nav_page(client, semaphore, query, page, s_date, e_date)
+                for page in range(2, total_pages + 1)
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            page_errors = []
+            for result in results:
+                if isinstance(result, Exception):
+                    page_errors.append(str(result))
+                    continue
+                all_data.extend(result.get("Data", {}).get("LSJZList") or [])
+            if page_errors:
+                raise ValueError("; ".join(page_errors))
+        if not all_data:
+            raise ValueError("No data found.")
+        return all_data
+    except httpx.HTTPError as e:
+        raise ValueError(f"网络请求失败: {e}")
 
 async def get_fund_nav_data_from_api(query: FundNavQuery) -> FundNavResult:
     all_data = await _collect_nav_list(query)
@@ -182,5 +193,5 @@ async def get_fund_nav_data_from_api(query: FundNavQuery) -> FundNavResult:
     ]
     return FundNavResult(data=records)
 
-async def get_fund_nav_raw_from_api(query: FundNavQuery) -> List[Dict[str, Any]]:
-    return await _collect_nav_list(query)
+async def get_fund_nav_raw_from_api(query: FundNavQuery, client: Optional[httpx.AsyncClient] = None) -> List[Dict[str, Any]]:
+    return await _collect_nav_list(query, client)

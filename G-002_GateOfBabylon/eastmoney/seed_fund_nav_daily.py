@@ -14,7 +14,9 @@ import yaml
 from psycopg2.extras import execute_values
 from pydantic import BaseModel
 
-from util.eastmoney import FundNavQuery, get_fund_nav_raw_from_api
+import httpx
+
+from util.eastmoney import FundNavQuery, get_fund_nav_raw_from_api, new_nav_client
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -139,19 +141,27 @@ async def upsert_rows_async(cfg: dict, rows: List[FundNavRow], semaphore: asynci
 def chunk_rows(rows: List[FundNavRow], size: int) -> List[List[FundNavRow]]:
     return [rows[i:i + size] for i in range(0, len(rows), size)]
 
-async def fetch_one(fund_id: str, start_date: datetime.date, end_date: datetime.date, semaphore: asyncio.Semaphore) -> Tuple[str, List[dict], Optional[str]]:
-    async with semaphore:
-        try:
-            query = FundNavQuery(code=fund_id, start_date=start_date, end_date=end_date)
-            data = await get_fund_nav_raw_from_api(query)
-            return fund_id, data, None
-        except Exception as e:
-            return fund_id, [], str(e)
+FETCH_RETRIES = 3
+
+async def fetch_one(fund_id: str, start_date: datetime.date, end_date: datetime.date, semaphore: asyncio.Semaphore, client: Optional[httpx.AsyncClient] = None) -> Tuple[str, List[dict], Optional[str]]:
+    last_err = None
+    for attempt in range(1, FETCH_RETRIES + 1):
+        async with semaphore:
+            try:
+                query = FundNavQuery(code=fund_id, start_date=start_date, end_date=end_date)
+                data = await get_fund_nav_raw_from_api(query, client)
+                return fund_id, data, None
+            except Exception as e:
+                last_err = str(e)
+        if attempt < FETCH_RETRIES:
+            await asyncio.sleep(attempt * 2)
+    return fund_id, [], last_err
 
 async def fetch_batch_async(batch: List[str], start_date: datetime.date, end_date: datetime.date, concurrency: int) -> FetchBatchResult:
     semaphore = asyncio.Semaphore(concurrency)
-    tasks = [fetch_one(fid, start_date, end_date, semaphore) for fid in batch]
-    results = await asyncio.gather(*tasks)
+    async with new_nav_client(concurrency) as client:
+        tasks = [fetch_one(fid, start_date, end_date, semaphore, client) for fid in batch]
+        results = await asyncio.gather(*tasks)
     rows: List[FundNavRow] = []
     errors = 0
     updated_funds = 0
@@ -186,21 +196,40 @@ def parse_args():
     p.add_argument("--concurrency", type=int, default=20)
     p.add_argument("--write-concurrency", type=int, default=5)
     p.add_argument("--write-chunk-size", type=int, default=2000)
-    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--workers", type=int, default=10)
+    p.add_argument("--split-by-month", action="store_true", help="按自然月拆分日期区间逐月抓取入库")
     return p.parse_args()
+
+def month_ranges(start_date: datetime.date, end_date: datetime.date) -> List[Tuple[datetime.date, datetime.date]]:
+    ranges = []
+    cur = start_date
+    while cur <= end_date:
+        next_month = (cur.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+        ranges.append((cur, min(end_date, next_month - dt.timedelta(days=1))))
+        cur = next_month
+    return ranges
 
 def main():
     args = parse_args()
     cfg = load_yaml_config(args.config)
     start_date = datetime.date.fromisoformat(args.start_date)
     end_date = datetime.date.fromisoformat(args.end_date)
-    total_inserted = 0
-    total_updated_funds = 0
-    errors = 0
     conn = get_conn(cfg)
     try:
         ensure_schema(conn)
         fund_ids = fetch_fund_ids(conn)
+    finally:
+        conn.close()
+    ranges = month_ranges(start_date, end_date) if args.split_by_month else [(start_date, end_date)]
+    for range_start, range_end in ranges:
+        logging.info(f"range {range_start} ~ {range_end}: start, funds={len(fund_ids)}")
+        run_range(cfg, args, fund_ids, range_start, range_end)
+
+def run_range(cfg: dict, args, fund_ids: List[str], start_date: datetime.date, end_date: datetime.date) -> None:
+    total_inserted = 0
+    total_updated_funds = 0
+    errors = 0
+    try:
         fetch_batches = [
             fund_ids[i:i + args.batch_size]
             for i in range(0, len(fund_ids), args.batch_size)
@@ -254,8 +283,7 @@ def main():
                 logging.info(f"batch {meta.batch_idx}: fetched {meta.batch_size}, rows {meta.row_count}, total_inserted {total_inserted}, errors {errors}")
                 logging.info(f"after_write: cumulative_updated_funds={total_updated_funds}, cumulative_written_rows={total_inserted}, errors={errors}")
     finally:
-        logging.info(f"done: cumulative_updated_funds={total_updated_funds}, cumulative_written_rows={total_inserted}, errors={errors}")
-        conn.close()
+        logging.info(f"done {start_date} ~ {end_date}: cumulative_updated_funds={total_updated_funds}, cumulative_written_rows={total_inserted}, errors={errors}")
 
 if __name__ == "__main__":
     main()
