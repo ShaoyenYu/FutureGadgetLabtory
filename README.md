@@ -15,7 +15,7 @@
 - **G-001 Portfolio Insights（基金组合洞察）**
   - 功能：基金组合录入、指标计算（Return / Sharpe / Max Drawdown）、趋势图与表格交互、重仓股穿透分析、CSV 导入导出、隐私字段一键隐藏
   - 技术栈：前端 Vue 3 + Vite + ECharts；后端 Python FastAPI
-  - 快速开始：Windows 可直接运行 `G-001_Portfolio_Insights/start.bat`
+  - 快速开始：Windows 可直接运行 `.\G-001_Portfolio_Insights\g001.ps1`（一键切换后台启停）
   - 文档：[G-001_Portfolio_Insights/README.md](G-001_Portfolio_Insights/README.md)
 
 - **G-002 Gate of Babylon（基金数据宝库）**
