@@ -53,10 +53,12 @@ const renderChart = () => {
   }
   addToMap(events.dca, '定投', '#409eff')
   addToMap(events.purchase, '申购', '#f59e0b')
+  addToMap(events.transfer_in, '转入', '#a855f7')
   addToMap(events.redeem, '赎回', '#ef4444')
+  addToMap(events.transfer_out, '转出', '#f43f5e')
   addToMap(events.dividend, '分红', '#10b981')
 
-  const showLabels = !props.compact || ((events.purchase?.length || 0) + (events.redeem?.length || 0) + (events.dividend?.length || 0) <= 12)
+  const showLabels = !props.compact || ((events.purchase?.length || 0) + (events.transfer_in?.length || 0) + (events.redeem?.length || 0) + (events.transfer_out?.length || 0) + (events.dividend?.length || 0) <= 12)
 
   const series = [
     {
@@ -140,6 +142,35 @@ const renderChart = () => {
     z: 8
   })
 
+  // 转入：大号紫色正三角 + 白色描边
+  series.push({
+    name: '转入',
+    type: 'scatter',
+    data: buildScatterData(events.transfer_in, '转入'),
+    symbol: 'triangle',
+    symbolSize: props.compact ? 12 : 16,
+    itemStyle: {
+      color: '#a855f7',
+      borderColor: '#ffffff',
+      borderWidth: 2,
+      shadowBlur: 6,
+      shadowColor: 'rgba(168, 85, 247, 0.45)'
+    },
+    label: {
+      show: showLabels,
+      position: 'top',
+      distance: 4,
+      formatter: (p) => `转入 ¥${fmtShortMoney(p.data?.meta?.amount)}`,
+      fontSize: 10,
+      fontWeight: 600,
+      color: isDark ? '#c084fc' : '#7e22ce',
+      backgroundColor: isDark ? 'rgba(27,34,44,0.85)' : 'rgba(255,255,255,0.88)',
+      padding: [2, 4],
+      borderRadius: 3
+    },
+    z: 8
+  })
+
   // 赎回：凸显（大号红色倒三角 + 白色描边）
   series.push({
     name: '赎回',
@@ -168,6 +199,36 @@ const renderChart = () => {
       borderRadius: 3
     },
     z: 9
+  })
+
+  // 转出：大号玫红倒三角 + 白色描边
+  series.push({
+    name: '转出',
+    type: 'scatter',
+    data: buildScatterData(events.transfer_out, '转出'),
+    symbol: 'triangle',
+    symbolRotate: 180,
+    symbolSize: props.compact ? 12 : 16,
+    itemStyle: {
+      color: '#f43f5e',
+      borderColor: '#ffffff',
+      borderWidth: 2,
+      shadowBlur: 6,
+      shadowColor: 'rgba(244, 63, 94, 0.45)'
+    },
+    label: {
+      show: showLabels,
+      position: 'bottom',
+      distance: 5,
+      formatter: (p) => `转出 -¥${fmtShortMoney(p.data?.meta?.amount)}`,
+      fontSize: 10,
+      fontWeight: 600,
+      color: isDark ? '#fb7185' : '#be123c',
+      backgroundColor: isDark ? 'rgba(27,34,44,0.85)' : 'rgba(255,255,255,0.88)',
+      padding: [2, 4],
+      borderRadius: 3
+    },
+    z: 8
   })
 
   // 分红：凸显（大号翠绿菱形 + 白色描边）
@@ -261,8 +322,8 @@ const renderChart = () => {
       top: 0,
       textStyle: { color: textColor, fontSize: 12 },
       data: props.showShares && !props.compact
-        ? ['单位净值', '持仓份额', '定投', '申购', '赎回', '分红']
-        : ['单位净值', '定投', '申购', '赎回', '分红']
+        ? ['单位净值', '持仓份额', '定投', '申购', '转入', '赎回', '转出', '分红']
+        : ['单位净值', '定投', '申购', '转入', '赎回', '转出', '分红']
     },
     grid: {
       top: props.compact ? 34 : 42,

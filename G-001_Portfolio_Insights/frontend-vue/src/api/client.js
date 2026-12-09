@@ -20,4 +20,6 @@ export const getLedgerTransactions = (params) => axios.get('/api/ledger/transact
 
 export const getLedgerFundChart = (fundId, params) => axios.get(`/api/ledger/fund/${encodeURIComponent(fundId)}/chart`, { params })
 
+export const getLedgerPortfolioChart = (params) => axios.get('/api/ledger/portfolio/chart', { params })
+
 export const postLedgerSync = () => axios.post('/api/ledger/sync')

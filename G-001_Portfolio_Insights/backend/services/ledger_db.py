@@ -146,6 +146,10 @@ def classify_trade_category(raw_trade_type: str) -> str:
         return "redeem"
     if "修改分红方式" in t:
         return "other"
+    if t in ("基金转换转入", "转换转入", "转入") or "转入" in t:
+        return "transfer_in"
+    if t in ("基金转换转出", "转换转出", "转出") or "转出" in t:
+        return "transfer_out"
     if t in ("红利", "分红", "红利再投", "红利再投资", "现金分红") or "红利" in t or "分红" in t:
         return "dividend"
     return "other"
@@ -179,10 +183,11 @@ def normalize_transaction_record(
     status = str(raw.get("交易状态") or "").strip() or "未知"
     currency = str(raw.get("币种") or "人民币").strip() or "人民币"
 
-    confirm_date = str(raw.get("确认日期") or "").strip()
+    raw_confirm_date = str(raw.get("确认日期") or "").strip()
+    confirm_date = raw_confirm_date if _DATE_RE.match(raw_confirm_date) else raw_confirm_date
     raw_trade_date = str(raw.get("交易日期") or "").strip()
     trade_date = raw_trade_date if _DATE_RE.match(raw_trade_date) else None
-    effective_date = trade_date or confirm_date
+    effective_date = trade_date or (confirm_date if _DATE_RE.match(confirm_date) else "")
 
     nav = _safe_float(raw.get("净值"), default=None)
     shares = _safe_float(raw.get("确认份额"), default=0.0) or 0.0
@@ -196,14 +201,14 @@ def normalize_transaction_record(
     cash_flow = 0.0
 
     if is_success:
-        if category in ("dca", "purchase"):
+        if category in ("dca", "purchase", "transfer_in"):
             shares_delta = shares
             if nav is not None and shares > 0:
                 amount = round(nav * shares + fee, 2)
             else:
                 amount = round(_parse_list_amount_yuan(list_amount_raw) or 0.0, 2)
             cash_flow = -amount
-        elif category == "redeem":
+        elif category in ("redeem", "transfer_out"):
             shares_delta = -shares
             if nav is not None and shares > 0:
                 amount = round(max(nav * shares - fee, 0.0), 2)

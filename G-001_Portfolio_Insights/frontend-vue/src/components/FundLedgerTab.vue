@@ -2,11 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   getLedgerFundChart,
+  getLedgerPortfolioChart,
   getLedgerSummary,
   getLedgerTransactions,
   postLedgerSync
 } from '../api/client'
 import FundTradeChart from './FundTradeChart.vue'
+import PortfolioLedgerChart from './PortfolioLedgerChart.vue'
 
 const props = defineProps({
   theme: { type: String, default: 'light' }
@@ -15,7 +17,9 @@ const props = defineProps({
 const CATEGORY_OPTIONS = [
   { key: 'dca', label: '定投' },
   { key: 'purchase', label: '申购' },
+  { key: 'transfer_in', label: '转入' },
   { key: 'redeem', label: '赎回' },
+  { key: 'transfer_out', label: '转出' },
   { key: 'dividend', label: '分红' },
   { key: 'other', label: '其他' }
 ]
@@ -23,7 +27,9 @@ const CATEGORY_OPTIONS = [
 const CATEGORY_LABELS = {
   dca: '定投',
   purchase: '申购',
+  transfer_in: '转入',
   redeem: '赎回',
+  transfer_out: '转出',
   dividend: '分红',
   other: '其他'
 }
@@ -47,11 +53,15 @@ const txPage = ref(1)
 const txLoading = ref(false)
 
 // ---------- 图表状态 ----------
-const chartMode = ref('single') // 'single' | 'grid'
+const chartMode = ref('single') // 'single' | 'portfolio' | 'grid'
 const selectedChartFundId = ref('')
 const showSharesOverlay = ref(true)
 const singleChartData = ref(null)
 const singleChartLoading = ref(false)
+const portfolioChartData = ref(null)
+const portfolioChartLoading = ref(false)
+const portfolioRightAxis = ref('pnl') // 'pnl' | 'return'
+const showCapitalOverlay = ref(true)
 
 const gridPage = ref(1)
 const gridPageSize = 6
@@ -206,6 +216,18 @@ const fetchSingleChart = async () => {
   }
 }
 
+const fetchPortfolioChart = async () => {
+  portfolioChartLoading.value = true
+  try {
+    const resp = await getLedgerPortfolioChart(buildSummaryParams())
+    portfolioChartData.value = resp.data
+  } catch {
+    portfolioChartData.value = null
+  } finally {
+    portfolioChartLoading.value = false
+  }
+}
+
 const fetchGridCharts = async () => {
   const targets = pagedGridHoldings.value
   if (!targets.length) {
@@ -242,9 +264,14 @@ const refreshAll = async () => {
   gridPage.value = 1
   gridCharts.value = {}
   await fetchSummary()
+  const chartTask = chartMode.value === 'single'
+    ? fetchSingleChart()
+    : chartMode.value === 'portfolio'
+      ? fetchPortfolioChart()
+      : fetchGridCharts()
   await Promise.all([
     fetchTransactions(),
-    chartMode.value === 'single' ? fetchSingleChart() : fetchGridCharts()
+    chartTask
   ])
 }
 
@@ -317,6 +344,7 @@ watch(selectedChartFundId, () => {
 
 watch(chartMode, (mode) => {
   if (mode === 'single') fetchSingleChart()
+  else if (mode === 'portfolio') fetchPortfolioChart()
   else fetchGridCharts()
 })
 
@@ -417,12 +445,21 @@ onMounted(() => {
         <div class="kpi-sub">
           定投 {{ fmtMoney(overview.dca_amount) }} ({{ overview.dca_count || 0 }}笔)
           · 申购 {{ fmtMoney(overview.purchase_amount) }} ({{ overview.purchase_count || 0 }}笔)
+          <template v-if="overview.transfer_in_count > 0">
+            · 转入 {{ fmtMoney(overview.transfer_in_amount) }} ({{ overview.transfer_in_count }}笔)
+          </template>
         </div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">区间累计赎回</div>
-        <div class="kpi-value">{{ fmtMoney(overview.redeem_amount) }}</div>
-        <div class="kpi-sub">共 {{ overview.redeem_count || 0 }} 笔 · 净投入 {{ fmtMoney(overview.net_invested) }}</div>
+        <div class="kpi-value">{{ fmtMoney((overview.redeem_amount || 0) + (overview.transfer_out_amount || 0)) }}</div>
+        <div class="kpi-sub">
+          共 {{ overview.redeem_count || 0 }} 笔
+          <template v-if="overview.transfer_out_count > 0">
+            · 转出 {{ fmtMoney(overview.transfer_out_amount) }} ({{ overview.transfer_out_count }}笔)
+          </template>
+          · 净投入 {{ fmtMoney(overview.net_invested) }}
+        </div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">区间分红折算</div>
@@ -436,6 +473,9 @@ onMounted(() => {
         </div>
         <div class="kpi-sub" :class="(overview.return_rate || 0) >= 0 ? 'pos' : 'neg'">
           收益率 {{ overview.return_rate !== null && overview.return_rate !== undefined ? `${overview.return_rate > 0 ? '+' : ''}${overview.return_rate}%` : '--' }}
+          <span v-if="overview.start_market_value > 0" class="muted">
+            · 期初市值 {{ fmtMoney(overview.start_market_value) }}
+          </span>
         </div>
       </div>
     </div>
@@ -444,8 +484,8 @@ onMounted(() => {
     <div class="panel">
       <div class="section-header">
         <div class="section-title-group">
-          <span class="section-title">基金净值与交易行为标注</span>
-          <span class="muted legend-hint">
+          <span class="section-title">{{ chartMode === 'portfolio' ? '持仓基金整体走势与盈亏' : '基金净值与交易行为标注' }}</span>
+          <span v-if="chartMode !== 'portfolio'" class="muted legend-hint">
             <i class="dot dot-dca"></i>定投(基础)
             <i class="dot dot-purchase"></i>申购(凸显)
             <i class="dot dot-redeem"></i>赎回(凸显)
@@ -462,6 +502,28 @@ onMounted(() => {
               {{ h.fund_id }} {{ h.fund_name }}
             </option>
           </select>
+          <template v-if="chartMode === 'portfolio'">
+            <label class="toggle-check">
+              <input v-model="showCapitalOverlay" type="checkbox" />
+              <span>叠加净投入基准</span>
+            </label>
+            <div class="mode-switch">
+              <button
+                class="chip-btn"
+                :class="{ active: portfolioRightAxis === 'pnl' }"
+                @click="portfolioRightAxis = 'pnl'"
+              >
+                累计盈亏(¥)
+              </button>
+              <button
+                class="chip-btn"
+                :class="{ active: portfolioRightAxis === 'return' }"
+                @click="portfolioRightAxis = 'return'"
+              >
+                累计收益率(%)
+              </button>
+            </div>
+          </template>
           <div class="mode-switch">
             <button
               class="chip-btn"
@@ -469,6 +531,13 @@ onMounted(() => {
               @click="chartMode = 'single'"
             >
               单基金详图
+            </button>
+            <button
+              class="chip-btn"
+              :class="{ active: chartMode === 'portfolio' }"
+              @click="chartMode = 'portfolio'"
+            >
+              整体持仓图
             </button>
             <button
               class="chip-btn"
@@ -484,10 +553,35 @@ onMounted(() => {
       <div v-if="chartMode === 'single'">
         <div v-if="singleChartLoading" class="empty-state">加载净值与交易图表...</div>
         <div v-else-if="!singleChartData" class="empty-state">暂无可展示的基金图表数据</div>
+        <div v-else-if="chartMode === 'portfolio'">
+        <div v-if="portfolioChartLoading" class="empty-state">加载整体持仓与盈亏图表...</div>
+        <div v-else-if="!portfolioChartData || !portfolioChartData.dates?.length" class="empty-state">暂无可展示的整体持仓图表数据</div>
         <div v-else>
           <div class="single-chart-title">
+            <b>持仓基金整体走势</b>
+            <span v-if="portfolioChartData.has_pre_period_position" class="warn-tag" title="部分基金存在采集窗口之前的历史底仓，已按最小份额缺口反推期初市值并计入基准">
+              含历史底仓
+            </span>
+          </div>
+          <PortfolioLedgerChart
+            :chart-data="portfolioChartData"
+            :overview="overview"
+            :theme="theme"
+            :right-axis-mode="portfolioRightAxis"
+            :show-capital="showCapitalOverlay"
+            :height="400"
+          />
+        </div>
+      </div>
+
+      <div v-else>
+          <div class="single-chart-title">
             <b>{{ singleChartData.fund_id }} {{ singleChartData.fund_name }}</b>
-            <span v-if="singleChartData.has_pre_period_position" class="warn-tag" title="该基金存在采集窗口之前的历史持仓赎回">
+            <span
+              v-if="singleChartData.has_pre_period_position"
+              class="warn-tag"
+              title="存在采集窗口之前的历史底仓，已按最小份额缺口反推期初份额并按期初净值估值"
+            >
               含历史底仓
             </span>
           </div>
@@ -496,6 +590,27 @@ onMounted(() => {
             :holding-summary="selectedHoldingSummary"
             :theme="theme"
             :show-shares="showSharesOverlay"
+            :height="400"
+          />
+        </div>
+      </div>
+
+      <div v-else-if="chartMode === 'portfolio'">
+        <div v-if="portfolioChartLoading" class="empty-state">加载整体持仓与盈亏图表...</div>
+        <div v-else-if="!portfolioChartData || !portfolioChartData.dates?.length" class="empty-state">暂无可展示的整体持仓图表数据</div>
+        <div v-else>
+          <div class="single-chart-title">
+            <b>持仓基金整体走势</b>
+            <span v-if="portfolioChartData.has_pre_period_position" class="warn-tag" title="部分基金存在采集窗口之前的历史底仓，已按最小份额缺口反推期初市值并计入基准">
+              含历史底仓
+            </span>
+          </div>
+          <PortfolioLedgerChart
+            :chart-data="portfolioChartData"
+            :overview="overview"
+            :theme="theme"
+            :right-axis-mode="portfolioRightAxis"
+            :show-capital="showCapitalOverlay"
             :height="400"
           />
         </div>
@@ -569,7 +684,7 @@ onMounted(() => {
                   <span
                     v-if="h.has_pre_period_position"
                     class="warn-tag"
-                    title="存在采集时间窗口之前的历史底仓赎回，盈亏未计入历史持仓成本"
+                    :title="`已按最小份额缺口反推历史底仓 ${fmtNum(h.inferred_opening_shares)} 份，期初市值 ${fmtMoney(h.start_market_value)}`"
                   >
                     含历史底仓
                   </span>
@@ -586,8 +701,13 @@ onMounted(() => {
                 <div class="sub-cell">{{ h.dca_count }} 笔</div>
               </td>
               <td class="num">
-                <div>{{ fmtMoney(h.purchase_amount) }}</div>
-                <div class="sub-cell">{{ h.purchase_count }} 笔</div>
+                <div>{{ fmtMoney((h.purchase_amount || 0) + (h.transfer_in_amount || 0)) }}</div>
+                <div class="sub-cell">
+                  {{ h.purchase_count }} 笔
+                  <template v-if="h.transfer_in_count > 0">
+                    · 转入 {{ fmtMoney(h.transfer_in_amount) }} ({{ h.transfer_in_count }}笔)
+                  </template>
+                </div>
               </td>
               <td class="num">
                 <div>{{ fmtMoney(h.redeem_amount) }}</div>
@@ -785,7 +905,9 @@ onMounted(() => {
 }
 .cat-chip.active.cat-dca { background: rgba(64, 158, 255, 0.16); border-color: #409eff; color: #409eff; font-weight: 600; }
 .cat-chip.active.cat-purchase { background: rgba(245, 158, 11, 0.18); border-color: #f59e0b; color: #d97706; font-weight: 600; }
+.cat-chip.active.cat-transfer_in { background: rgba(168, 85, 247, 0.18); border-color: #a855f7; color: #9333ea; font-weight: 600; }
 .cat-chip.active.cat-redeem { background: rgba(239, 68, 68, 0.18); border-color: #ef4444; color: #dc2626; font-weight: 600; }
+.cat-chip.active.cat-transfer_out { background: rgba(244, 63, 94, 0.18); border-color: #f43f5e; color: #e11d48; font-weight: 600; }
 .cat-chip.active.cat-dividend { background: rgba(16, 185, 129, 0.18); border-color: #10b981; color: #059669; font-weight: 600; }
 .cat-chip.active.cat-other { background: rgba(148, 163, 184, 0.2); border-color: #94a3b8; font-weight: 600; }
 
@@ -986,7 +1108,9 @@ onMounted(() => {
 }
 .type-dca { background: rgba(64, 158, 255, 0.14); color: #409eff; }
 .type-purchase { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.type-transfer_in { background: rgba(168, 85, 247, 0.16); color: #9333ea; }
 .type-redeem { background: rgba(239, 68, 68, 0.16); color: #dc2626; }
+.type-transfer_out { background: rgba(244, 63, 94, 0.16); color: #e11d48; }
 .type-dividend { background: rgba(16, 185, 129, 0.16); color: #059669; }
 .type-other { background: rgba(148, 163, 184, 0.2); color: var(--muted); }
 

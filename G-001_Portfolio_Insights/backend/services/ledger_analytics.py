@@ -31,6 +31,35 @@ def _closest_nav_on_or_before(
     return best_nav, best_date
 
 
+def _resolve_start_nav(
+    nav_series: List[Tuple[str, float]],
+    target_date: str,
+    fallback_tx_nav: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[str]]:
+    """Resolve period-start NAV: on-or-before target_date, else earliest cached NAV, else first tx NAV."""
+    best_nav, best_date = _closest_nav_on_or_before(nav_series, target_date)
+    if best_nav is not None:
+        return best_nav, best_date
+    if nav_series:
+        return nav_series[0][1], nav_series[0][0]
+    if fallback_tx_nav is not None:
+        return fallback_tx_nav, None
+    return None, None
+
+
+def _compute_inferred_opening_shares(all_tx: Sequence[Any]) -> float:
+    """Infer pre-period opening shares from the deepest negative running share balance."""
+    running = 0.0
+    min_running = 0.0
+    for tx in all_tx:
+        if tx["status"] != "成功":
+            continue
+        running += float(tx["shares_delta"])
+        if running < min_running:
+            min_running = running
+    return -min_running if min_running < -0.01 else 0.0
+
+
 def get_ledger_summary(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -46,8 +75,8 @@ def get_ledger_summary(
         bounds_row = conn.execute(
             """
             SELECT
-                MIN(effective_date) AS min_date,
-                MAX(effective_date) AS max_date,
+                MIN(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS max_date,
                 COUNT(*) AS total_records,
                 SUM(CASE WHEN fund_id IS NULL THEN 1 ELSE 0 END) AS unmatched_count
             FROM fund_transactions
@@ -118,10 +147,11 @@ def get_ledger_summary(
         all_tx = tx_by_fund.get(fid, [])
         nav_series = nav_by_fund.get(fid, [])
 
-        prior_shares = 0.0
+        inferred_opening_shares = _compute_inferred_opening_shares(all_tx)
+        has_pre_period_position = inferred_opening_shares > 0.01
+
+        prior_shares = inferred_opening_shares
         period_shares_delta = 0.0
-        running_shares = 0.0
-        has_pre_period_position = False
 
         dca_amount = 0.0
         dca_count = 0
@@ -129,6 +159,10 @@ def get_ledger_summary(
         purchase_count = 0
         redeem_amount = 0.0
         redeem_count = 0
+        transfer_in_amount = 0.0
+        transfer_in_count = 0
+        transfer_out_amount = 0.0
+        transfer_out_count = 0
         dividend_shares = 0.0
         dividend_value = 0.0
         dividend_count = 0
@@ -136,6 +170,7 @@ def get_ledger_summary(
         total_fee = 0.0
         failed_count = 0
         matched_cat_tx_count = 0
+        first_tx_nav: Optional[float] = None
         last_tx_nav: Optional[float] = None
 
         for tx in all_tx:
@@ -143,15 +178,13 @@ def get_ledger_summary(
             status = tx["status"]
             cat = tx["trade_category"]
             if tx["nav"] is not None:
-                last_tx_nav = float(tx["nav"])
+                nav_f = float(tx["nav"])
+                if first_tx_nav is None:
+                    first_tx_nav = nav_f
+                last_tx_nav = nav_f
 
             if eff_date > effective_end:
                 continue
-
-            if status == "成功":
-                running_shares += float(tx["shares_delta"])
-                if running_shares < -0.01:
-                    has_pre_period_position = True
 
             if eff_date < effective_start:
                 if status == "成功":
@@ -181,6 +214,12 @@ def get_ledger_summary(
             elif cat == "redeem":
                 redeem_amount += amt
                 redeem_count += 1
+            elif cat == "transfer_in":
+                transfer_in_amount += amt
+                transfer_in_count += 1
+            elif cat == "transfer_out":
+                transfer_out_amount += amt
+                transfer_out_count += 1
             elif cat == "dividend":
                 dividend_count += 1
                 if sh > 0:
@@ -198,7 +237,7 @@ def get_ledger_summary(
         if cat_filter and matched_cat_tx_count == 0:
             continue
 
-        start_nav, _ = _closest_nav_on_or_before(nav_series, effective_start)
+        start_nav, start_nav_date = _resolve_start_nav(nav_series, effective_start, first_tx_nav)
         end_nav, end_nav_date = _closest_nav_on_or_before(nav_series, effective_end)
         if end_nav is None:
             end_nav = float(f["latest_nav"]) if f["latest_nav"] is not None else last_tx_nav
@@ -206,10 +245,11 @@ def get_ledger_summary(
 
         start_mv = round(max(prior_shares, 0.0) * (start_nav or 0.0), 2)
         market_value = round(holding_shares * (end_nav or 0.0), 2)
-        total_invested = round(dca_amount + purchase_amount, 2)
-        net_invested = round(total_invested - redeem_amount, 2)
+        total_invested = round(dca_amount + purchase_amount + transfer_in_amount, 2)
+        total_outflow = round(redeem_amount + transfer_out_amount, 2)
+        net_invested = round(total_invested - total_outflow, 2)
         total_pnl = round(
-            market_value + redeem_amount + cash_dividend_amount - start_mv - total_invested,
+            market_value + total_outflow + cash_dividend_amount - start_mv - total_invested,
             2,
         )
         denom = start_mv + total_invested
@@ -221,6 +261,9 @@ def get_ledger_summary(
                 "fund_name": f["fund_name"],
                 "holding_shares": round(holding_shares, 2),
                 "prior_shares": round(max(prior_shares, 0.0), 2),
+                "inferred_opening_shares": round(inferred_opening_shares, 2),
+                "start_nav": round(start_nav, 4) if start_nav is not None else None,
+                "start_nav_date": start_nav_date,
                 "latest_nav": round(end_nav, 4) if end_nav is not None else None,
                 "latest_nav_date": end_nav_date,
                 "start_market_value": start_mv,
@@ -231,6 +274,10 @@ def get_ledger_summary(
                 "purchase_count": purchase_count,
                 "redeem_amount": round(redeem_amount, 2),
                 "redeem_count": redeem_count,
+                "transfer_in_amount": round(transfer_in_amount, 2),
+                "transfer_in_count": transfer_in_count,
+                "transfer_out_amount": round(transfer_out_amount, 2),
+                "transfer_out_count": transfer_out_count,
                 "dividend_shares": round(dividend_shares, 2),
                 "dividend_value": round(dividend_value, 2),
                 "dividend_count": dividend_count,
@@ -252,13 +299,16 @@ def get_ledger_summary(
     overview_dca = round(sum(h["dca_amount"] for h in holdings), 2)
     overview_purchase = round(sum(h["purchase_amount"] for h in holdings), 2)
     overview_redeem = round(sum(h["redeem_amount"] for h in holdings), 2)
+    overview_transfer_in = round(sum(h["transfer_in_amount"] for h in holdings), 2)
+    overview_transfer_out = round(sum(h["transfer_out_amount"] for h in holdings), 2)
     overview_div_val = round(sum(h["dividend_value"] for h in holdings), 2)
     overview_cash_div = round(sum(h["cash_dividend_amount"] for h in holdings), 2)
     overview_fee = round(sum(h["total_fee"] for h in holdings), 2)
-    overview_invested = round(overview_dca + overview_purchase, 2)
-    overview_net_invested = round(overview_invested - overview_redeem, 2)
+    overview_invested = round(overview_dca + overview_purchase + overview_transfer_in, 2)
+    overview_outflow = round(overview_redeem + overview_transfer_out, 2)
+    overview_net_invested = round(overview_invested - overview_outflow, 2)
     overview_pnl = round(
-        overview_mv + overview_redeem + overview_cash_div - overview_start_mv - overview_invested,
+        overview_mv + overview_outflow + overview_cash_div - overview_start_mv - overview_invested,
         2,
     )
     overview_denom = overview_start_mv + overview_invested
@@ -287,6 +337,10 @@ def get_ledger_summary(
             "purchase_count": sum(h["purchase_count"] for h in holdings),
             "redeem_amount": overview_redeem,
             "redeem_count": sum(h["redeem_count"] for h in holdings),
+            "transfer_in_amount": overview_transfer_in,
+            "transfer_in_count": sum(h["transfer_in_count"] for h in holdings),
+            "transfer_out_amount": overview_transfer_out,
+            "transfer_out_count": sum(h["transfer_out_count"] for h in holdings),
             "dividend_value": overview_div_val,
             "dividend_count": sum(h["dividend_count"] for h in holdings),
             "total_fee": overview_fee,
@@ -429,17 +483,16 @@ def get_fund_chart_data(
 
     dates = sorted(date_set)
 
-    # Running cumulative shares across all history
-    running_shares = 0.0
-    has_pre_period_position = False
+    # Running cumulative shares across all history (seeded with inferred pre-period position)
+    inferred_opening_shares = _compute_inferred_opening_shares(tx_rows)
+    has_pre_period_position = inferred_opening_shares > 0.01
+    running_shares = inferred_opening_shares
     delta_by_date: Dict[str, float] = defaultdict(float)
     for r in tx_rows:
         d = r["effective_date"]
         sd = float(r["shares_delta"])
         if d < min_date:
             running_shares += sd
-            if running_shares < -0.01:
-                has_pre_period_position = True
         elif d <= max_date:
             delta_by_date[d] += sd
 
@@ -452,8 +505,6 @@ def get_fund_chart_data(
             last_nav = all_nav_map[d]
         nav_series.append(round(last_nav, 4) if last_nav is not None else None)
         cur_shares += delta_by_date.get(d, 0.0)
-        if cur_shares < -0.01:
-            has_pre_period_position = True
         cum_shares_series.append(round(max(cur_shares, 0.0), 2))
 
     nav_by_chart_date = {d: nav_series[i] for i, d in enumerate(dates)}
@@ -463,7 +514,7 @@ def get_fund_chart_data(
     for r in tx_rows:
         d = r["effective_date"]
         cat = r["trade_category"]
-        if not (min_date <= d <= max_date) or cat not in ("dca", "purchase", "redeem", "dividend"):
+        if not (min_date <= d <= max_date) or cat not in ("dca", "purchase", "redeem", "dividend", "transfer_in", "transfer_out"):
             continue
         key = (d, cat)
         if key not in grouped:
@@ -489,6 +540,8 @@ def get_fund_chart_data(
         "purchase": [],
         "redeem": [],
         "dividend": [],
+        "transfer_in": [],
+        "transfer_out": [],
     }
     for (_, cat), item in sorted(grouped.items()):
         if item["nav"] is not None:
@@ -504,4 +557,253 @@ def get_fund_chart_data(
         "nav_series": nav_series,
         "cum_shares_series": cum_shares_series,
         "events": events,
+    }
+
+
+def get_portfolio_chart_data(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    fund_ids_param: Optional[str] = None,
+    categories_param: Optional[str] = None,
+    include_failed: bool = False,
+    db_path: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Build daily aggregate market value, net capital, PnL, and return-rate series."""
+    fund_filter = set(_parse_csv_param(fund_ids_param))
+    cat_filter = set(_parse_csv_param(categories_param))
+
+    with get_connection(db_path) as conn:
+        bounds_row = conn.execute(
+            """
+            SELECT
+                MIN(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS max_date
+            FROM fund_transactions
+            """
+        ).fetchone()
+        latest_nav_row = conn.execute(
+            "SELECT MAX(latest_nav_date) AS latest_nav_date FROM funds"
+        ).fetchone()
+        funds_rows = conn.execute(
+            """
+            SELECT fund_id, fund_name, latest_nav, latest_nav_date
+            FROM funds
+            ORDER BY fund_id ASC
+            """
+        ).fetchall()
+        nav_by_fund: Dict[str, List[Tuple[str, float]]] = defaultdict(list)
+        for r in conn.execute(
+            "SELECT fund_id, nav_date, unit_nav FROM fund_nav_cache ORDER BY fund_id, nav_date"
+        ).fetchall():
+            nav_by_fund[r["fund_id"]].append((r["nav_date"], float(r["unit_nav"])))
+        tx_rows = conn.execute(
+            """
+            SELECT *
+            FROM fund_transactions
+            WHERE fund_id IS NOT NULL
+            ORDER BY effective_date ASC, confirm_date ASC, record_uid ASC
+            """
+        ).fetchall()
+
+    tx_by_fund: Dict[str, List[Any]] = defaultdict(list)
+    for r in tx_rows:
+        tx_by_fund[r["fund_id"]].append(r)
+
+    min_date = bounds_row["min_date"] or ""
+    max_tx_date = bounds_row["max_date"] or ""
+    latest_nav_date = (latest_nav_row["latest_nav_date"] if latest_nav_row else None) or ""
+    effective_start = start_date or min_date or "2026-01-01"
+    effective_end = end_date or max(max_tx_date, latest_nav_date) or "2026-12-31"
+
+    included_funds: List[Dict[str, Any]] = []
+    date_set: set[str] = set()
+    any_pre_period = False
+
+    for f in funds_rows:
+        fid = f["fund_id"]
+        if fund_filter and fid not in fund_filter:
+            continue
+
+        all_tx = tx_by_fund.get(fid, [])
+        nav_series = nav_by_fund.get(fid, [])
+        inferred_opening = _compute_inferred_opening_shares(all_tx)
+        prior_shares = inferred_opening
+        period_shares_delta = 0.0
+        matched_cat_tx_count = 0
+        first_tx_nav: Optional[float] = None
+        last_tx_nav: Optional[float] = None
+
+        for tx in all_tx:
+            eff_date = tx["effective_date"]
+            status = tx["status"]
+            cat = tx["trade_category"]
+            if tx["nav"] is not None:
+                nav_f = float(tx["nav"])
+                if first_tx_nav is None:
+                    first_tx_nav = nav_f
+                last_tx_nav = nav_f
+            if eff_date > effective_end:
+                continue
+            if eff_date < effective_start:
+                if status == "成功":
+                    prior_shares += float(tx["shares_delta"])
+                continue
+            if not cat_filter or cat in cat_filter:
+                if status == "成功" or include_failed:
+                    matched_cat_tx_count += 1
+            if status == "成功":
+                period_shares_delta += float(tx["shares_delta"])
+
+        holding_shares = max(prior_shares + period_shares_delta, 0.0)
+        if matched_cat_tx_count == 0 and holding_shares <= 0.001:
+            continue
+        if cat_filter and matched_cat_tx_count == 0:
+            continue
+
+        if inferred_opening > 0.01:
+            any_pre_period = True
+
+        for dt, _ in nav_series:
+            if effective_start <= dt <= effective_end:
+                date_set.add(dt)
+        for tx in all_tx:
+            eff_date = tx["effective_date"]
+            if tx["status"] == "成功" and effective_start <= eff_date <= effective_end:
+                date_set.add(eff_date)
+
+        included_funds.append(
+            {
+                "fund_id": fid,
+                "latest_nav": f["latest_nav"],
+                "all_tx": all_tx,
+                "nav_series": nav_series,
+                "prior_shares": max(prior_shares, 0.0),
+                "first_tx_nav": first_tx_nav,
+                "last_tx_nav": last_tx_nav,
+            }
+        )
+
+    if date_set and effective_start <= effective_end:
+        date_set.add(effective_end)
+    dates = sorted(date_set)
+
+    if not dates or not included_funds:
+        return {
+            "effective_start": effective_start,
+            "effective_end": effective_end,
+            "fund_count": len(included_funds),
+            "has_pre_period_position": any_pre_period,
+            "start_market_value": 0.0,
+            "dates": [],
+            "market_value_series": [],
+            "capital_series": [],
+            "cum_pnl_series": [],
+            "return_rate_series": [],
+            "daily_flows": {},
+        }
+
+    n_days = len(dates)
+    daily_mv = [0.0] * n_days
+    daily_inflow = [0.0] * n_days
+    daily_outflow = [0.0] * n_days
+    daily_cash_div = [0.0] * n_days
+    daily_div_val = [0.0] * n_days
+    daily_inflow_cnt = [0] * n_days
+    daily_outflow_cnt = [0] * n_days
+    daily_div_cnt = [0] * n_days
+
+    total_start_mv = 0.0
+
+    for item in included_funds:
+        nav_series = item["nav_series"]
+        fund_nav_map = {dt: nav for dt, nav in nav_series}
+        for tx in item["all_tx"]:
+            d = tx["effective_date"]
+            if tx["status"] == "成功" and d not in fund_nav_map and tx["nav"] is not None:
+                fund_nav_map[d] = float(tx["nav"])
+
+        start_nav, _ = _resolve_start_nav(nav_series, effective_start, item["first_tx_nav"])
+        cur_nav = (
+            start_nav
+            if start_nav is not None
+            else (float(item["latest_nav"]) if item["latest_nav"] is not None else (item["last_tx_nav"] or 0.0))
+        )
+        cur_shares = item["prior_shares"]
+        total_start_mv += round(cur_shares * cur_nav, 2)
+
+        tx_by_day: Dict[str, List[Any]] = defaultdict(list)
+        for tx in item["all_tx"]:
+            eff_date = tx["effective_date"]
+            if tx["status"] == "成功" and effective_start <= eff_date <= effective_end:
+                tx_by_day[eff_date].append(tx)
+
+        for i, d in enumerate(dates):
+            if d in fund_nav_map:
+                cur_nav = fund_nav_map[d]
+            for tx in tx_by_day.get(d, ()):
+                cur_shares += float(tx["shares_delta"])
+                cat = tx["trade_category"]
+                amt = float(tx["amount"])
+                sh = float(tx["shares"])
+                if cat in ("dca", "purchase", "transfer_in"):
+                    daily_inflow[i] += amt
+                    daily_inflow_cnt[i] += 1
+                elif cat in ("redeem", "transfer_out"):
+                    daily_outflow[i] += amt
+                    daily_outflow_cnt[i] += 1
+                elif cat == "dividend":
+                    daily_div_val[i] += amt
+                    daily_div_cnt[i] += 1
+                    if sh <= 0:
+                        daily_cash_div[i] += amt
+            daily_mv[i] += max(cur_shares, 0.0) * cur_nav
+
+    total_start_mv = round(total_start_mv, 2)
+    market_value_series: List[float] = []
+    capital_series: List[float] = []
+    cum_pnl_series: List[float] = []
+    return_rate_series: List[float] = []
+    daily_flows: Dict[str, Dict[str, Any]] = {}
+
+    cum_invested = 0.0
+    cum_outflow = 0.0
+    cum_cash_div = 0.0
+
+    for i, d in enumerate(dates):
+        cum_invested += daily_inflow[i]
+        cum_outflow += daily_outflow[i]
+        cum_cash_div += daily_cash_div[i]
+        mv = round(daily_mv[i], 2)
+        capital = round(total_start_mv + cum_invested - cum_outflow, 2)
+        pnl = round(mv + cum_outflow + cum_cash_div - total_start_mv - cum_invested, 2)
+        denom = total_start_mv + cum_invested
+        ret = round((pnl / denom) * 100, 2) if denom > 0 else 0.0
+
+        market_value_series.append(mv)
+        capital_series.append(capital)
+        cum_pnl_series.append(pnl)
+        return_rate_series.append(ret)
+
+        if daily_inflow_cnt[i] or daily_outflow_cnt[i] or daily_div_cnt[i]:
+            daily_flows[d] = {
+                "inflow": round(daily_inflow[i], 2),
+                "inflow_count": daily_inflow_cnt[i],
+                "outflow": round(daily_outflow[i], 2),
+                "outflow_count": daily_outflow_cnt[i],
+                "dividend": round(daily_div_val[i], 2),
+                "dividend_count": daily_div_cnt[i],
+            }
+
+    return {
+        "effective_start": effective_start,
+        "effective_end": effective_end,
+        "fund_count": len(included_funds),
+        "has_pre_period_position": any_pre_period,
+        "start_market_value": total_start_mv,
+        "dates": dates,
+        "market_value_series": market_value_series,
+        "capital_series": capital_series,
+        "cum_pnl_series": cum_pnl_series,
+        "return_rate_series": return_rate_series,
+        "daily_flows": daily_flows,
     }

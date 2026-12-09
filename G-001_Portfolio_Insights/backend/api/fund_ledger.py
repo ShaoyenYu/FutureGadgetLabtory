@@ -11,6 +11,7 @@ from services.ledger_analytics import (
     get_fund_chart_data,
     get_ledger_summary,
     get_ledger_transactions,
+    get_portfolio_chart_data,
 )
 from services.ledger_sync import sync_ledger
 
@@ -54,6 +55,23 @@ async def ledger_transactions(
         keyword=keyword,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/portfolio/chart")
+async def ledger_portfolio_chart(
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    fund_ids: Optional[str] = Query(default=None),
+    categories: Optional[str] = Query(default=None),
+    include_failed: bool = Query(default=False),
+):
+    return get_portfolio_chart_data(
+        start_date=start_date,
+        end_date=end_date,
+        fund_ids_param=fund_ids,
+        categories_param=categories,
+        include_failed=include_failed,
     )
 
 

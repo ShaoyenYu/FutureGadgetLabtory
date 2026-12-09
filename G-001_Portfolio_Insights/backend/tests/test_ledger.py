@@ -20,6 +20,7 @@ from services.ledger_analytics import (  # noqa: E402
     get_fund_chart_data,
     get_ledger_summary,
     get_ledger_transactions,
+    get_portfolio_chart_data,
 )
 from services.ledger_db import (  # noqa: E402
     get_connection,
@@ -192,6 +193,9 @@ class TestLedgerEndToEnd(unittest.TestCase):
 
         h2 = by_id["000001"]
         self.assertTrue(h2["has_pre_period_position"])
+        self.assertAlmostEqual(h2["inferred_opening_shares"], 20.0)
+        self.assertAlmostEqual(h2["start_market_value"], 22.0)
+        self.assertAlmostEqual(h2["total_pnl"], 2.0)
         self.assertAlmostEqual(h2["holding_shares"], 0.0)
 
     def test_transactions_filter_and_chart(self) -> None:
@@ -242,6 +246,200 @@ class TestLedgerEndToEnd(unittest.TestCase):
         )
         sync_res = sync_ledger(input_paths=[jpath], db_path=self.db_path, skip_pg=True)
         self.assertEqual(sync_res["raw_rows_read"], 1)
+
+    def test_pre_period_post_redeem_dca_and_chart_series(self) -> None:
+        with get_connection(self.db_path) as conn:
+            upsert_funds(
+                conn,
+                [
+                    {
+                        "fund_id": "020988",
+                        "fund_name": "南方恒生科技ETF发起联接(QDII)A",
+                        "latest_nav": 0.85,
+                        "latest_acc_nav": 0.85,
+                        "latest_nav_date": "2026-12-08",
+                    }
+                ],
+            )
+            upsert_nav_cache(
+                conn,
+                [
+                    {"fund_id": "020988", "nav_date": "2026-10-01", "unit_nav": 1.20, "acc_nav": 1.20},
+                    {"fund_id": "020988", "nav_date": "2026-11-01", "unit_nav": 0.90, "acc_nav": 0.90},
+                    {"fund_id": "020988", "nav_date": "2026-12-08", "unit_nav": 0.85, "acc_nav": 0.85},
+                ],
+            )
+            rows = [
+                # Redeem 100 shares @ 0.90 -> 90.00 (no prior buys in window -> 100 pre-period shares)
+                {
+                    "交易状态": "成功",
+                    "币种": "人民币",
+                    "净值": "0.9000",
+                    "确认份额": "100.00",
+                    "确认费用": "0.00",
+                    "确认日期": "2026-11-02",
+                    "交易产品": "南方恒生科技ETF发起联接(QDII)A",
+                    "委托类型": "赎回",
+                    "交易日期": "2026-11-01",
+                    "合同号": "PRE_REDEEM_01",
+                    "list_amount": "90.00元",
+                },
+                # Post-redemption DCA: +20 shares @ 0.85 -> 17.00
+                {
+                    "交易状态": "成功",
+                    "币种": "人民币",
+                    "净值": "0.8500",
+                    "确认份额": "20.00",
+                    "确认费用": "0.00",
+                    "确认日期": "2026-12-08",
+                    "交易产品": "南方恒生科技ETF发起联接(QDII)A",
+                    "委托类型": "定时定额投资",
+                    "交易日期": "2026-12-08",
+                    "合同号": "POST_DCA_01",
+                    "list_amount": "17.00元",
+                },
+            ]
+            upsert_transactions(
+                conn,
+                [normalize_transaction_record(r, fund_id="020988") for r in rows],
+            )
+            conn.commit()
+
+        summary = get_ledger_summary(
+            start_date="2026-10-01",
+            end_date="2026-12-08",
+            fund_ids_param="020988",
+            db_path=self.db_path,
+        )
+        h = summary["holdings"][0]
+        self.assertTrue(h["has_pre_period_position"])
+        self.assertAlmostEqual(h["inferred_opening_shares"], 100.0)
+        self.assertAlmostEqual(h["holding_shares"], 20.0)
+        self.assertAlmostEqual(h["start_market_value"], 120.0)
+        self.assertAlmostEqual(h["market_value"], 17.0)
+        # PnL = 17.0 + 90.0 - 120.0 - 17.0 = -30.0
+        self.assertAlmostEqual(h["total_pnl"], -30.0)
+
+        # Sub-range starting after redeem: prior_shares = 100 - 100 = 0
+        sub_summary = get_ledger_summary(
+            start_date="2026-11-15",
+            end_date="2026-12-08",
+            fund_ids_param="020988",
+            db_path=self.db_path,
+        )
+        sub_h = sub_summary["holdings"][0]
+        self.assertAlmostEqual(sub_h["prior_shares"], 0.0)
+        self.assertAlmostEqual(sub_h["holding_shares"], 20.0)
+        self.assertAlmostEqual(sub_h["total_pnl"], 0.0)
+
+        chart = get_fund_chart_data("020988", start_date="2026-10-01", end_date="2026-12-08", db_path=self.db_path)
+        self.assertIsNotNone(chart)
+        self.assertTrue(chart["has_pre_period_position"])
+        self.assertAlmostEqual(chart["cum_shares_series"][0], 100.0)
+        self.assertAlmostEqual(chart["cum_shares_series"][-1], 20.0)
+
+    def test_transfer_in_out_and_malformed_date_bounds(self) -> None:
+        with get_connection(self.db_path) as conn:
+            upsert_funds(
+                conn,
+                [
+                    {
+                        "fund_id": "003026",
+                        "fund_name": "安信新价值混合A",
+                        "latest_nav": 2.05,
+                        "latest_acc_nav": 2.05,
+                        "latest_nav_date": "2026-12-08",
+                    }
+                ],
+            )
+            upsert_nav_cache(
+                conn,
+                [
+                    {"fund_id": "003026", "nav_date": "2026-10-01", "unit_nav": 2.00, "acc_nav": 2.00},
+                    {"fund_id": "003026", "nav_date": "2026-12-08", "unit_nav": 2.05, "acc_nav": 2.05},
+                ],
+            )
+            rows = [
+                # 基金转换转入: 1000 shares @ 2.00 + fee 10 -> amount 2010
+                {
+                    "交易状态": "成功",
+                    "币种": "人民币",
+                    "净值": "2.0000",
+                    "确认份额": "1000.00",
+                    "确认费用": "10.00",
+                    "确认日期": "2026-10-02",
+                    "交易产品": "安信新价值混合A",
+                    "委托类型": "基金转换转入",
+                    "交易日期": "2026-10-01",
+                    "合同号": "TRF_IN_01",
+                    "list_amount": "1000.00份",
+                },
+                # 基金转换转出: 400 shares @ 2.05 - fee 2 -> amount 818
+                {
+                    "交易状态": "成功",
+                    "币种": "人民币",
+                    "净值": "2.0500",
+                    "确认份额": "400.00",
+                    "确认费用": "2.00",
+                    "确认日期": "2026-12-08",
+                    "交易产品": "安信新价值混合A",
+                    "委托类型": "基金转换转出",
+                    "交易日期": "2026-12-08",
+                    "合同号": "TRF_OUT_01",
+                    "list_amount": "400.00份",
+                },
+            ]
+            upsert_transactions(
+                conn,
+                [normalize_transaction_record(r, fund_id="003026") for r in rows],
+            )
+            # Inject a legacy '--' effective_date row to verify defensive date_bounds filtering
+            conn.execute(
+                """
+                INSERT INTO fund_transactions (
+                    record_uid, contract_no, fund_id, raw_fund_name,
+                    trade_date, confirm_date, effective_date,
+                    raw_trade_type, trade_category, status, currency,
+                    nav, shares, shares_delta, fee, amount, cash_flow,
+                    list_amount_raw, source_file, imported_at
+                ) VALUES (
+                    'LEGACY_BAD_DATE', '', '003026', '安信新价值混合A',
+                    '--', '--', '--',
+                    '修改分红方式', 'other', '成功', '人民币',
+                    2.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    '', 'test', '2026-12-09T00:00:00+00:00'
+                )
+                """
+            )
+            conn.commit()
+
+        summary = get_ledger_summary(fund_ids_param="003026", db_path=self.db_path)
+        self.assertEqual(summary["date_bounds"]["min_date"], "2026-10-01")
+        h = summary["holdings"][0]
+        self.assertAlmostEqual(h["transfer_in_amount"], 2010.0)
+        self.assertAlmostEqual(h["transfer_out_amount"], 818.0)
+        self.assertAlmostEqual(h["total_invested"], 2010.0)
+        self.assertAlmostEqual(h["holding_shares"], 600.0)
+        self.assertAlmostEqual(h["market_value"], 1230.0)
+        # PnL = 1230.0 + 818.0 - 2010.0 = 38.0
+        self.assertAlmostEqual(h["total_pnl"], 38.0)
+
+    def test_portfolio_chart_data_and_endpoint(self) -> None:
+        summary = get_ledger_summary(start_date="2026-10-01", end_date="2026-12-08", db_path=self.db_path)
+        chart = get_portfolio_chart_data(start_date="2026-10-01", end_date="2026-12-08", db_path=self.db_path)
+        self.assertTrue(len(chart["dates"]) > 0)
+        self.assertEqual(len(chart["market_value_series"]), len(chart["dates"]))
+        self.assertEqual(len(chart["cum_pnl_series"]), len(chart["dates"]))
+        self.assertEqual(len(chart["return_rate_series"]), len(chart["dates"]))
+        self.assertAlmostEqual(chart["market_value_series"][-1], summary["overview"]["market_value"], places=2)
+        self.assertAlmostEqual(chart["cum_pnl_series"][-1], summary["overview"]["total_pnl"], places=2)
+
+        client = TestClient(app)
+        resp = client.get("/api/ledger/portfolio/chart?start_date=2026-10-01&end_date=2026-12-08")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["fund_count"], summary["overview"]["fund_count"])
+        self.assertAlmostEqual(data["cum_pnl_series"][-1], summary["overview"]["total_pnl"], places=2)
 
 
 if __name__ == "__main__":
