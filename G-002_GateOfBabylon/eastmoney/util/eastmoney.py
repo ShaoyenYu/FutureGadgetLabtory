@@ -9,6 +9,7 @@ from typing import Dict, List, Tuple, Any, Optional
 import httpx
 from pydantic import BaseModel
 
+FUND_LIST_URL = "https://fund.eastmoney.com/js/fundcode_search.js"
 RANK_URL = "https://fund.eastmoney.com/data/rankhandler.aspx?op=ph&dt=kf&ft={ft}&rs=&gs=0&sc=zzf&st=desc&pi=1&pn=30000&dx=1"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
@@ -76,24 +77,35 @@ async def fetch_pairs(client: httpx.AsyncClient, ft: str) -> List[Tuple[str, str
             out.append((code, name))
     return out
 
-async def fetch_all_pairs() -> Dict[str, str]:
-    fts = ["gp", "hh", "zq", "zs", "qdii", "lof", "fof"]
-    async with httpx.AsyncClient() as client:
-        results = await asyncio.gather(*(fetch_pairs(client, ft) for ft in fts), return_exceptions=True)
-    data: Dict[str, str] = {}
-    for r in results:
-        if isinstance(r, Exception):
+async def fetch_all_funds() -> List[Tuple[str, str, str]]:
+    """Fetch full-market fund dictionary (code, name, fund_type) from Eastmoney."""
+    async with httpx.AsyncClient(timeout=30.0, headers=HEADERS, verify=_SSL_CONTEXT) as client:
+        resp = await client.get(FUND_LIST_URL)
+        resp.raise_for_status()
+        content = resp.text
+    m = re.search(r"var\s+r\s*=\s*(\[.*\])\s*;?", content, re.S)
+    if not m:
+        raise ValueError("fundcode_search.js 响应格式异常，未匹配到 var r = [...]")
+    raw_items = json.loads(m.group(1))
+    seen: Dict[str, Tuple[str, str, str]] = {}
+    for item in raw_items:
+        if not isinstance(item, list) or len(item) < 4:
             continue
-        for code, name in r:
-            if code not in data:
-                data[code] = name
-    if not data:
-        async with httpx.AsyncClient() as client:
-            fallback = await fetch_pairs(client, "all")
-        for code, name in fallback:
-            if code not in data:
-                data[code] = name
-    return data
+        code = str(item[0]).strip()
+        name = str(item[2]).strip()
+        fund_type = str(item[3]).strip()
+        if not code or not name:
+            continue
+        if code not in seen:
+            seen[code] = (code, name, fund_type)
+    if not seen:
+        raise ValueError("fundcode_search.js 返回基金列表为空")
+    return list(seen.values())
+
+
+async def fetch_all_pairs() -> Dict[str, str]:
+    funds = await fetch_all_funds()
+    return {code: name for code, name, _ in funds}
 
 async def _fetch_nav_page(
     client: httpx.AsyncClient,

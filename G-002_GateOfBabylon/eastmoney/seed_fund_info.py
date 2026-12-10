@@ -7,55 +7,31 @@ import psycopg2
 import yaml
 from psycopg2.extras import execute_values
 
-from util.eastmoney import fetch_all_pairs
+from util.eastmoney import fetch_all_funds
 
-DDL_STMTS = [
-    """
-    CREATE TABLE IF NOT EXISTS public.fund_info (
-      fund_id VARCHAR(16) PRIMARY KEY,
-      fund_name VARCHAR(64) NOT NULL,
-      _create_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      _update_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    """,
-    """
-    CREATE OR REPLACE FUNCTION public.set_fund_info_updated_timestamp()
-    RETURNS TRIGGER
-    LANGUAGE plpgsql
-    AS $$
-    BEGIN
-      NEW._update_timestamp := NOW();
-      RETURN NEW;
-    END;
-    $$;
-    """,
-    "DROP TRIGGER IF EXISTS fund_info_set_updated ON public.fund_info;",
-    """
-    CREATE TRIGGER fund_info_set_updated
-    BEFORE UPDATE ON public.fund_info
-    FOR EACH ROW
-    EXECUTE FUNCTION public.set_fund_info_updated_timestamp();
-    """,
-]
+SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "..", "schema", "fund_info.sql")
 
 def ensure_schema(conn, tz: str = "UTC") -> None:
+    with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
+        ddl = f.read()
     with conn.cursor() as cur:
         cur.execute("SET TIME ZONE %s;", (tz,))
         cur.execute("SET CLIENT_ENCODING TO 'UTF8';")
-        for s in DDL_STMTS:
-            cur.execute(s)
+        cur.execute(ddl)
     conn.commit()
 
-def upsert_funds(conn, pairs: List[Tuple[str, str]]) -> int:
+def upsert_funds(conn, funds: List[Tuple[str, str, str]]) -> int:
     sql = """
-    INSERT INTO public.fund_info (fund_id, fund_name)
+    INSERT INTO public.fund_info (fund_id, fund_name, fund_type)
     VALUES %s
-    ON CONFLICT (fund_id) DO UPDATE SET fund_name = EXCLUDED.fund_name
+    ON CONFLICT (fund_id) DO UPDATE SET
+      fund_name = EXCLUDED.fund_name,
+      fund_type = EXCLUDED.fund_type
     """
     with conn.cursor() as cur:
-        execute_values(cur, sql, pairs, page_size=2000)
+        execute_values(cur, sql, funds, page_size=2000)
     conn.commit()
-    return len(pairs)
+    return len(funds)
 
 def load_yaml_config(path: str | None) -> dict:
     cfg_path = path or os.path.join(os.path.dirname(__file__), "config.yaml")
@@ -81,15 +57,14 @@ def parse_args():
     return p.parse_args()
 
 async def async_main():
-    pairs_map = await fetch_all_pairs()
-    pairs = sorted(pairs_map.items(), key=lambda x: x[0])
+    funds = sorted(await fetch_all_funds(), key=lambda x: x[0])
     args = parse_args()
     ycfg = load_yaml_config(args.config)
     tz = ycfg.get("timezone") or "UTC"
     conn = get_conn(args)
     try:
         ensure_schema(conn, tz=tz)
-        n = upsert_funds(conn, pairs)
+        n = upsert_funds(conn, funds)
         print(f"upsert {n} rows into public.fund_info")
     finally:
         conn.close()
