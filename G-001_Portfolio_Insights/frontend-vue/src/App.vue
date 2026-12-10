@@ -1,12 +1,13 @@
 <script setup>
 import { onMounted, reactive, ref, nextTick, watch } from 'vue'
-import { postPortfolio } from './api/client'
+import { getLedgerPositions, postPortfolio } from './api/client'
 import AppHeader from './components/AppHeader.vue'
 import ChartCard from './components/ChartCard.vue'
 import DebugPanel from './components/DebugPanel.vue'
 import FundSearch from './components/FundSearch.vue'
 import FundLedgerTab from './components/FundLedgerTab.vue'
 import HoldingsAnalysis from './components/HoldingsAnalysis.vue'
+import HoldingsInsightsTab from './components/HoldingsInsightsTab.vue'
 import PortfolioForm from './components/PortfolioForm.vue'
 import PortfolioSummary from './components/PortfolioSummary.vue'
 import PortfolioTable from './components/PortfolioTable.vue'
@@ -21,13 +22,11 @@ import { downloadCsv, parsePortfolioCsv, readTextFile, serializePortfolioCsv } f
 import { getPresetRange } from './utils/dateRange'
 import { formatDate, toDateMs } from './utils/format'
 import { getCodeKey, getValidCodes, isFundCode, toActiveItems, toStoredItems } from './utils/items'
-import { readFundNameCache, readFundNameUrlCache, readPortfolio, writePortfolio } from './utils/storage'
+import { readApiVersion, readFundNameCache, readFundNameUrlCache, readPortfolio, writeApiVersion, writePortfolio } from './utils/storage'
 
 // ---------- 状态 ----------
 const activeTab = ref(localStorage.getItem('g001_active_tab') || 'portfolio')
-watch(activeTab, (val) => {
-  localStorage.setItem('g001_active_tab', val)
-})
+let portfolioInitialized = false
 
 const portfolioItems = ref([{ code: '015202', shares: 100 }])
 const startDate = ref('')
@@ -42,6 +41,9 @@ const chartScale = ref('normalized')
 const showTotalAmount = ref(true)
 const sortKey = ref('')
 const sortOrder = ref('')
+const apiVersion = ref(readApiVersion() === 'v1' ? 'v1' : 'v2')
+const positionImportDate = ref(formatDate(new Date()))
+const importingPosition = ref(false)
 const suppressFundNameWatch = ref(false)
 const lastCodeSnapshot = ref([])
 lastCodeSnapshot.value = portfolioItems.value.map(getCodeKey)
@@ -184,10 +186,15 @@ const fetchData = async () => {
   portfolioData.value = null
   warnings.value = []
   try {
-    const response = await postPortfolio({ items, startDate: startDate.value, endDate: endDate.value })
+    const response = await postPortfolio({
+      items,
+      startDate: startDate.value,
+      endDate: endDate.value,
+      apiVersion: apiVersion.value
+    })
     if (requestId !== latestRequestId) return
     const data = response.data?.portfolio?.data || []
-    debugInfo.value = response.data?.debug_info || null
+    debugInfo.value = response.data?.debug_info || response.data?.meta || null
     warnings.value = response.data?.warnings || []
     if (!data.length) {
       error.value = 'No data found.'
@@ -226,14 +233,80 @@ const clearItems = () => {
   fetchFundNames()
 }
 
+const setApiVersion = (version) => {
+  if (version !== 'v1' && version !== 'v2') return
+  if (apiVersion.value === version) return
+  apiVersion.value = version
+  writeApiVersion(version)
+  if (toActiveItems(portfolioItems.value).length) {
+    fetchData()
+  }
+}
+
+const importLedgerPositions = async () => {
+  if (importingPosition.value || !positionImportDate.value) return
+  importingPosition.value = true
+  error.value = ''
+  try {
+    const response = await getLedgerPositions(positionImportDate.value)
+    const items = response.data?.items || []
+    if (!items.length) {
+      const minDate = response.data?.min_date
+      const maxDate = response.data?.max_date
+      const rangeHint = minDate && maxDate ? `（账本记录范围：${minDate} ~ ${maxDate}）` : ''
+      error.value = `${positionImportDate.value} 无有效持仓记录${rangeHint}`
+      return
+    }
+    suppressFundNameWatch.value = true
+    const nextNameMap = { ...fundNameMap.value }
+    items.forEach((it) => {
+      if (it.fund_name) nextNameMap[it.fund_id] = it.fund_name
+    })
+    fundNameMap.value = nextNameMap
+    portfolioItems.value = items.map((it) => ({ code: it.fund_id, shares: it.shares }))
+    savePortfolio()
+    const missing = items.map((it) => it.fund_id).filter((code) => !fundNameMap.value[code])
+    if (missing.length) {
+      fetchFundNames(missing)
+    }
+    setTimeout(() => {
+      suppressFundNameWatch.value = false
+    }, 0)
+    await fetchData()
+  } catch (err) {
+    error.value = err?.response?.data?.detail || err?.response?.data?.error || err?.message || '导入仓位失败'
+  } finally {
+    importingPosition.value = false
+  }
+}
+
 // ---------- 生命周期与监听 ----------
+const ensurePortfolioInitialized = () => {
+  if (portfolioInitialized) return
+  portfolioInitialized = true
+  fetchData()
+  fetchFundNames()
+}
+
+watch(activeTab, (val) => {
+  localStorage.setItem('g001_active_tab', val)
+  if (val === 'portfolio') {
+    if (!portfolioInitialized) {
+      ensurePortfolioInitialized()
+    } else {
+      nextTick(() => rerenderChart())
+    }
+  }
+})
+
 onMounted(() => {
   initDates()
   loadSavedPortfolio()
   loadColumnWidths()
   initTheme()
-  fetchData()
-  fetchFundNames()
+  if (activeTab.value === 'portfolio') {
+    ensurePortfolioInitialized()
+  }
   window.addEventListener('resize', handleResize)
 })
 
@@ -283,7 +356,7 @@ watch(portfolioItems, (nextItems) => {
 // 每个对象只创建一次: 子组件自行读取字段, 依赖记在子组件上, App 不因此重渲染
 const headerState = reactive({ theme, toggleTheme })
 const chartState = reactive({ chartMode, chartScale, metrics: portfolioMetrics, setChartEl })
-const formState = reactive({ startDate, endDate, loading, calculate: fetchData })
+const formState = reactive({ startDate, endDate, loading, calculate: fetchData, apiVersion, setApiVersion })
 const summaryState = reactive({ summary: portfolioSummary, showTotalAmount })
 const tableState = reactive({
   items: portfolioItems,
@@ -305,7 +378,10 @@ const tableState = reactive({
   removeItem,
   clearItems,
   exportCsv,
-  importCsv
+  importCsv,
+  positionImportDate,
+  importingPosition,
+  importLedgerPositions
 })
 </script>
 
@@ -318,7 +394,14 @@ const tableState = reactive({
         :class="{ active: activeTab === 'portfolio' }"
         @click="activeTab = 'portfolio'"
       >
-        组合洞察
+        组合回测
+      </button>
+      <button
+        class="nav-tab-btn"
+        :class="{ active: activeTab === 'holdings-insights' }"
+        @click="activeTab = 'holdings-insights'"
+      >
+        持仓洞察
       </button>
       <button
         class="nav-tab-btn"
@@ -349,6 +432,7 @@ const tableState = reactive({
       <DebugPanel v-if="debugInfo" :info="debugInfo" />
     </template>
 
+    <HoldingsInsightsTab v-else-if="activeTab === 'holdings-insights'" :theme="theme" />
     <FundLedgerTab v-else :theme="theme" />
   </div>
 </template>

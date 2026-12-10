@@ -108,6 +108,13 @@ body {
   justify-content: space-between;
 }
 
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
 .primary {
   border: none;
   background: var(--primary);
@@ -164,6 +171,7 @@ body {
 
 .portfolio-toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
@@ -499,4 +507,22 @@ body {
   .summary-row {
     grid-template-columns: 1fr;
   }
+}
+
+.position-import-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.position-date-input {
+  height: 30px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--chip-bg);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 13px;
 }

@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException, Query
 
 from services.ledger_analytics import (
     get_fund_chart_data,
+    get_holdings_insights,
+    get_ledger_positions_as_of,
     get_ledger_summary,
     get_ledger_transactions,
     get_portfolio_chart_data,
@@ -18,8 +20,18 @@ from services.ledger_sync import sync_ledger
 router = APIRouter(prefix="/api/ledger", tags=["ledger"])
 
 
+@router.get("/positions")
+def ledger_positions(
+    date: Optional[str] = Query(default=None),
+):
+    try:
+        return get_ledger_positions_as_of(as_of_date=date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/summary")
-async def ledger_summary(
+def ledger_summary(
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),
     fund_ids: Optional[str] = Query(default=None),
@@ -36,7 +48,7 @@ async def ledger_summary(
 
 
 @router.get("/transactions")
-async def ledger_transactions(
+def ledger_transactions(
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),
     fund_id: Optional[str] = Query(default=None),
@@ -59,7 +71,7 @@ async def ledger_transactions(
 
 
 @router.get("/portfolio/chart")
-async def ledger_portfolio_chart(
+def ledger_portfolio_chart(
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),
     fund_ids: Optional[str] = Query(default=None),
@@ -75,8 +87,21 @@ async def ledger_portfolio_chart(
     )
 
 
+@router.get("/holdings-insights")
+def ledger_holdings_insights(
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    fund_ids: Optional[str] = Query(default=None),
+):
+    return get_holdings_insights(
+        start_date=start_date,
+        end_date=end_date,
+        fund_ids_param=fund_ids,
+    )
+
+
 @router.get("/fund/{fund_id}/chart")
-async def ledger_fund_chart(
+def ledger_fund_chart(
     fund_id: str,
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),

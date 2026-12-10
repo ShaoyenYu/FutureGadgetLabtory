@@ -36,6 +36,7 @@ class PortfolioRequest(BaseModel):
 
 class PortfolioV2Request(PortfolioRequest):
     align_mode: Literal["forward_fill", "common_dates"] = "forward_fill"
+    include_funds: bool = True
 
 
 @router.get("/api/fund/{code}")
@@ -194,7 +195,7 @@ async def get_portfolio_data_v2(request: PortfolioV2Request):
             "latest_disclosed_dates": agg_meta["latest_disclosed_dates"],
             "data": portfolio_series,
         },
-        "funds": fund_series,
+        "funds": fund_series if request.include_funds else [],
         "meta": {
             **db_meta,
             "missing_cumulative_dates": agg_meta["missing_cumulative_dates"],

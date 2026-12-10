@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import datetime
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from services.ledger_db import get_connection
+from services.ledger_db import get_connection, is_sqlite_mode
 
 
 def _parse_csv_param(value: Optional[str]) -> List[str]:
@@ -578,8 +580,8 @@ def get_portfolio_chart_data(
         bounds_row = conn.execute(
             """
             SELECT
-                MIN(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS min_date,
-                MAX(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS max_date
+                MIN(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS max_date
             FROM fund_transactions
             """
         ).fetchone()
@@ -808,4 +810,592 @@ def get_portfolio_chart_data(
         "cum_pnl_series": cum_pnl_series,
         "return_rate_series": return_rate_series,
         "daily_flows": daily_flows,
+    }
+
+
+def _compute_series_metrics(
+    dates: List[str],
+    twr_values: List[float],
+    active_daily_returns: List[float],
+) -> Dict[str, Any]:
+    """Compute return ratio, annualized Sharpe, and max drawdown with peak-to-trough days."""
+    if len(twr_values) < 2 or not twr_values[0]:
+        return {
+            "return_ratio": None,
+            "sharpe": None,
+            "max_drawdown": None,
+            "max_drawdown_days": None,
+            "max_drawdown_start_date": None,
+            "max_drawdown_end_date": None,
+        }
+
+    return_ratio = twr_values[-1] / twr_values[0] - 1.0
+
+    sharpe: Optional[float] = None
+    if active_daily_returns:
+        n = len(active_daily_returns)
+        mean = sum(active_daily_returns) / n
+        variance = sum((r - mean) ** 2 for r in active_daily_returns) / n
+        std = math.sqrt(variance)
+        if std > 0:
+            sharpe = (mean / std) * math.sqrt(252)
+
+    peak = twr_values[0]
+    peak_date = dates[0]
+    max_drawdown = 0.0
+    mdd_start: Optional[str] = None
+    mdd_end: Optional[str] = None
+
+    for d, val in zip(dates, twr_values):
+        if val > peak:
+            peak = val
+            peak_date = d
+            continue
+        dd = (val - peak) / peak if peak else 0.0
+        if dd < max_drawdown:
+            max_drawdown = dd
+            mdd_start = peak_date
+            mdd_end = d
+
+    mdd_days = 0
+    if mdd_start and mdd_end:
+        mdd_days = max(
+            0,
+            (datetime.date.fromisoformat(mdd_end) - datetime.date.fromisoformat(mdd_start)).days,
+        )
+
+    return {
+        "return_ratio": round(return_ratio, 6),
+        "sharpe": round(sharpe, 6) if sharpe is not None else None,
+        "max_drawdown": round(max_drawdown, 6),
+        "max_drawdown_days": mdd_days,
+        "max_drawdown_start_date": mdd_start,
+        "max_drawdown_end_date": mdd_end,
+    }
+
+
+def _resolve_start_nav_pair(
+    nav_series: List[Tuple[str, float, Optional[float]]],
+    target_date: str,
+    fallback_tx_nav: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+    """Resolve period-start (unit_nav, acc_nav, nav_date) on-or-before target_date."""
+    best_unit: Optional[float] = None
+    best_acc: Optional[float] = None
+    best_date: Optional[str] = None
+    for dt, unit_nav, acc_nav in nav_series:
+        if dt <= target_date:
+            best_unit = unit_nav
+            best_acc = acc_nav if acc_nav is not None else unit_nav
+            best_date = dt
+        else:
+            break
+    if best_unit is not None:
+        return best_unit, best_acc, best_date
+    if nav_series:
+        dt, unit_nav, acc_nav = nav_series[0]
+        return unit_nav, (acc_nav if acc_nav is not None else unit_nav), dt
+    if fallback_tx_nav is not None:
+        return fallback_tx_nav, fallback_tx_nav, None
+    return None, None, None
+
+
+def get_holdings_insights(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    fund_ids_param: Optional[str] = None,
+    db_path: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Compute dynamic-holdings TWR portfolio & per-fund metrics from transaction ledger."""
+    fund_filter = set(_parse_csv_param(fund_ids_param))
+
+    with get_connection(db_path) as conn:
+        bounds_row = conn.execute(
+            """
+            SELECT
+                MIN(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS max_date
+            FROM fund_transactions
+            """
+        ).fetchone()
+        latest_nav_row = conn.execute(
+            "SELECT MAX(latest_nav_date) AS latest_nav_date FROM funds"
+        ).fetchone()
+        sync_row = conn.execute(
+            "SELECT value FROM sync_metadata WHERE key = 'last_synced_at'"
+        ).fetchone()
+        funds_rows = conn.execute(
+            """
+            SELECT fund_id, fund_name, latest_nav, latest_acc_nav, latest_nav_date
+            FROM funds
+            ORDER BY fund_id ASC
+            """
+        ).fetchall()
+        nav_by_fund: Dict[str, List[Tuple[str, float, Optional[float]]]] = defaultdict(list)
+        for r in conn.execute(
+            "SELECT fund_id, nav_date, unit_nav, acc_nav FROM fund_nav_cache ORDER BY fund_id, nav_date"
+        ).fetchall():
+            nav_by_fund[r["fund_id"]].append(
+                (
+                    r["nav_date"],
+                    float(r["unit_nav"]),
+                    float(r["acc_nav"]) if r["acc_nav"] is not None else None,
+                )
+            )
+        tx_rows = conn.execute(
+            """
+            SELECT *
+            FROM fund_transactions
+            WHERE fund_id IS NOT NULL AND status = '成功'
+            ORDER BY effective_date ASC, confirm_date ASC, record_uid ASC
+            """
+        ).fetchall()
+
+    tx_by_fund: Dict[str, List[Any]] = defaultdict(list)
+    for r in tx_rows:
+        tx_by_fund[r["fund_id"]].append(r)
+
+    min_date = bounds_row["min_date"] or ""
+    max_tx_date = bounds_row["max_date"] or ""
+    latest_nav_date = (latest_nav_row["latest_nav_date"] if latest_nav_row else None) or ""
+    last_synced_at = sync_row["value"] if sync_row else None
+
+    effective_start = start_date or min_date or "2026-01-01"
+    effective_end = end_date or max(max_tx_date, latest_nav_date) or "2026-12-31"
+    if effective_start > effective_end:
+        effective_start, effective_end = effective_end, effective_start
+
+    def _empty_result() -> Dict[str, Any]:
+        empty_metrics = _compute_series_metrics([], [], [])
+        return {
+            "date_bounds": {
+                "min_date": min_date,
+                "max_date": max_tx_date,
+                "latest_nav_date": latest_nav_date,
+                "effective_start": effective_start,
+                "effective_end": effective_end,
+                "last_synced_at": last_synced_at,
+            },
+            "summary": {
+                "fund_count": 0,
+                "current_holding_count": 0,
+                "total_amount": 0.0,
+                "start_market_value": 0.0,
+                "total_invested": 0.0,
+                "total_outflow": 0.0,
+                "cash_dividend": 0.0,
+                "period_pnl": 0.0,
+            },
+            "portfolio": {
+                "start_date": effective_start,
+                "end_date": effective_end,
+                "actual_start_date": None,
+                "actual_end_date": None,
+                "data": [],
+                "metrics_ljjz": empty_metrics,
+                "metrics_dwjz": dict(empty_metrics),
+            },
+            "funds": [],
+        }
+
+    active_funds: List[Dict[str, Any]] = []
+    date_set: set[str] = set()
+
+    for f in funds_rows:
+        fid = f["fund_id"]
+        if fund_filter and fid not in fund_filter:
+            continue
+
+        all_tx = tx_by_fund.get(fid, [])
+        nav_series = nav_by_fund.get(fid, [])
+        inferred_opening = _compute_inferred_opening_shares(all_tx)
+        prior_shares = inferred_opening
+        period_tx_count = 0
+        first_tx_nav: Optional[float] = None
+        last_tx_nav: Optional[float] = None
+
+        for tx in all_tx:
+            eff_date = tx["effective_date"]
+            if tx["nav"] is not None:
+                nav_f = float(tx["nav"])
+                if first_tx_nav is None:
+                    first_tx_nav = nav_f
+                last_tx_nav = nav_f
+            if eff_date > effective_end:
+                continue
+            if eff_date < effective_start:
+                prior_shares += float(tx["shares_delta"])
+                continue
+            period_tx_count += 1
+
+        prior_shares_pos = max(prior_shares, 0.0)
+        if prior_shares_pos <= 0.01 and period_tx_count == 0:
+            continue
+
+        for dt, _, _ in nav_series:
+            if effective_start <= dt <= effective_end:
+                date_set.add(dt)
+        for tx in all_tx:
+            eff_date = tx["effective_date"]
+            if effective_start <= eff_date <= effective_end:
+                date_set.add(eff_date)
+
+        active_funds.append(
+            {
+                "fund_id": fid,
+                "fund_name": f["fund_name"],
+                "latest_nav": f["latest_nav"],
+                "latest_acc_nav": f["latest_acc_nav"],
+                "latest_nav_date": f["latest_nav_date"],
+                "all_tx": all_tx,
+                "nav_series": nav_series,
+                "prior_shares": prior_shares_pos,
+                "has_pre_period_position": inferred_opening > 0.01,
+                "first_tx_nav": first_tx_nav,
+                "last_tx_nav": last_tx_nav,
+            }
+        )
+
+    dates = sorted(date_set)
+    if not dates or not active_funds:
+        return _empty_result()
+
+    n_days = len(dates)
+    port_prev_mv = [0.0] * n_days
+    port_dwjz_pnl = [0.0] * n_days
+    port_ljjz_pnl = [0.0] * n_days
+    port_eod_mv = [0.0] * n_days
+    port_holding_count = [0] * n_days
+
+    fund_results: List[Dict[str, Any]] = []
+    total_start_mv = 0.0
+    total_invested = 0.0
+    total_outflow = 0.0
+    total_cash_div = 0.0
+
+    for item in active_funds:
+        nav_series = item["nav_series"]
+        nav_map: Dict[str, Tuple[float, Optional[float]]] = {
+            dt: (u_nav, a_nav) for dt, u_nav, a_nav in nav_series
+        }
+        tx_by_day: Dict[str, List[Any]] = defaultdict(list)
+        for tx in item["all_tx"]:
+            eff_date = tx["effective_date"]
+            if effective_start <= eff_date <= effective_end:
+                tx_by_day[eff_date].append(tx)
+
+        start_unit, start_acc, _ = _resolve_start_nav_pair(
+            nav_series, effective_start, item["first_tx_nav"]
+        )
+        if start_unit is None:
+            start_unit = (
+                float(item["latest_nav"])
+                if item["latest_nav"] is not None
+                else (item["last_tx_nav"] or 0.0)
+            )
+        if start_acc is None:
+            start_acc = (
+                float(item["latest_acc_nav"])
+                if item["latest_acc_nav"] is not None
+                else start_unit
+            )
+
+        cur_unit_nav = start_unit
+        cur_acc_nav = start_acc
+        cur_shares = item["prior_shares"]
+        start_mv = round(cur_shares * cur_unit_nav, 2)
+        total_start_mv += start_mv
+
+        f_dates_ljjz: List[str] = []
+        f_vals_ljjz: List[float] = []
+        f_rets_ljjz: List[float] = []
+        f_dates_dwjz: List[str] = []
+        f_vals_dwjz: List[float] = []
+        f_rets_dwjz: List[float] = []
+        f_twr_ljjz = 1.0
+        f_twr_dwjz = 1.0
+        f_started = False
+        f_held_days = 0
+        f_inflow = 0.0
+        f_outflow = 0.0
+        f_cash_div = 0.0
+        last_nav_date: Optional[str] = None
+        for dt, _, _ in nav_series:
+            if dt <= effective_end:
+                last_nav_date = dt
+            else:
+                break
+
+        for i, d in enumerate(dates):
+            prev_shares = max(cur_shares, 0.0)
+            prev_unit_nav = cur_unit_nav
+            prev_acc_nav = cur_acc_nav
+
+            if d in nav_map:
+                u_nav, a_nav = nav_map[d]
+                cur_unit_nav = u_nav
+                if a_nav is not None:
+                    cur_acc_nav = a_nav
+                else:
+                    cur_acc_nav = prev_acc_nav + (cur_unit_nav - prev_unit_nav)
+            else:
+                day_txs = tx_by_day.get(d, ())
+                tx_nav = next(
+                    (float(t["nav"]) for t in day_txs if t["nav"] is not None),
+                    None,
+                )
+                if tx_nav is not None and prev_unit_nav > 0:
+                    cur_acc_nav = prev_acc_nav + (tx_nav - prev_unit_nav)
+                    cur_unit_nav = tx_nav
+
+            if i > 0 and prev_shares > 1e-6 and prev_unit_nav > 0:
+                w = prev_shares * prev_unit_nav
+                pnl_dwjz = prev_shares * (cur_unit_nav - prev_unit_nav)
+                pnl_ljjz = prev_shares * (cur_acc_nav - prev_acc_nav)
+                port_prev_mv[i] += w
+                port_dwjz_pnl[i] += pnl_dwjz
+                port_ljjz_pnl[i] += pnl_ljjz
+
+                f_r_dwjz = (cur_unit_nav - prev_unit_nav) / prev_unit_nav
+                f_r_ljjz = (cur_acc_nav - prev_acc_nav) / prev_unit_nav
+                if not f_started:
+                    f_dates_dwjz.append(dates[i - 1])
+                    f_vals_dwjz.append(1.0)
+                    f_dates_ljjz.append(dates[i - 1])
+                    f_vals_ljjz.append(1.0)
+                    f_started = True
+                f_twr_dwjz *= 1.0 + f_r_dwjz
+                f_twr_ljjz *= 1.0 + f_r_ljjz
+                f_dates_dwjz.append(d)
+                f_vals_dwjz.append(f_twr_dwjz)
+                f_rets_dwjz.append(f_r_dwjz)
+                f_dates_ljjz.append(d)
+                f_vals_ljjz.append(f_twr_ljjz)
+                f_rets_ljjz.append(f_r_ljjz)
+
+            for tx in tx_by_day.get(d, ()):
+                cur_shares += float(tx["shares_delta"])
+                cat = tx["trade_category"]
+                amt = float(tx["amount"])
+                sh = float(tx["shares"])
+                if cat in ("dca", "purchase", "transfer_in"):
+                    f_inflow += amt
+                elif cat in ("redeem", "transfer_out"):
+                    f_outflow += amt
+                elif cat == "dividend" and sh <= 0:
+                    f_cash_div += amt
+
+            eod_shares = max(cur_shares, 0.0)
+            port_eod_mv[i] += eod_shares * cur_unit_nav
+            if eod_shares > 0.01:
+                port_holding_count[i] += 1
+                f_held_days += 1
+
+        end_shares = max(cur_shares, 0.0)
+        end_amount = round(end_shares * cur_unit_nav, 2)
+        is_current_holding = end_shares > 0.01
+        period_pnl = round(end_amount + f_outflow + f_cash_div - start_mv - f_inflow, 2)
+        total_invested += f_inflow
+        total_outflow += f_outflow
+        total_cash_div += f_cash_div
+
+        fund_results.append(
+            {
+                "code": item["fund_id"],
+                "name": item["fund_name"],
+                "shares": round(end_shares, 2),
+                "start_shares": round(item["prior_shares"], 2),
+                "is_current_holding": is_current_holding,
+                "nav": round(cur_unit_nav, 4) if cur_unit_nav > 0 else None,
+                "nav_date": last_nav_date or item["latest_nav_date"] or effective_end,
+                "amount": end_amount,
+                "weight": 0.0,
+                "held_days": f_held_days,
+                "period_pnl": period_pnl,
+                "has_pre_period_position": item["has_pre_period_position"],
+                "metrics_ljjz": _compute_series_metrics(f_dates_ljjz, f_vals_ljjz, f_rets_ljjz),
+                "metrics_dwjz": _compute_series_metrics(f_dates_dwjz, f_vals_dwjz, f_rets_dwjz),
+            }
+        )
+
+    i0 = next((idx for idx, mv in enumerate(port_eod_mv) if mv > 0.01), None)
+    if i0 is None:
+        return _empty_result()
+
+    twr_ljjz = 1.0
+    twr_dwjz = 1.0
+    p_dates: List[str] = [dates[i0]]
+    p_vals_ljjz: List[float] = [1.0]
+    p_vals_dwjz: List[float] = [1.0]
+    p_active_ljjz: List[float] = []
+    p_active_dwjz: List[float] = []
+    series_points: List[Dict[str, Any]] = [
+        {
+            "date": dates[i0],
+            "total_value": round(port_eod_mv[i0], 2),
+            "normalized_value": 1.0,
+            "normalized_total_value": 1.0,
+            "daily_return_ljjz": 0.0,
+            "daily_return_dwjz": 0.0,
+            "holding_count": port_holding_count[i0],
+        }
+    ]
+
+    for i in range(i0 + 1, n_days):
+        if port_prev_mv[i] > 0.01:
+            r_ljjz = port_ljjz_pnl[i] / port_prev_mv[i]
+            r_dwjz = port_dwjz_pnl[i] / port_prev_mv[i]
+            twr_ljjz *= 1.0 + r_ljjz
+            twr_dwjz *= 1.0 + r_dwjz
+            p_active_ljjz.append(r_ljjz)
+            p_active_dwjz.append(r_dwjz)
+        else:
+            r_ljjz = 0.0
+            r_dwjz = 0.0
+
+        p_dates.append(dates[i])
+        p_vals_ljjz.append(twr_ljjz)
+        p_vals_dwjz.append(twr_dwjz)
+        series_points.append(
+            {
+                "date": dates[i],
+                "total_value": round(port_eod_mv[i], 2),
+                "normalized_value": round(twr_ljjz, 6),
+                "normalized_total_value": round(twr_dwjz, 6),
+                "daily_return_ljjz": round(r_ljjz, 6),
+                "daily_return_dwjz": round(r_dwjz, 6),
+                "holding_count": port_holding_count[i],
+            }
+        )
+
+    total_amount = round(sum(f["amount"] for f in fund_results), 2)
+    for f in fund_results:
+        f["weight"] = round((f["amount"] / total_amount) * 100, 2) if total_amount > 0 else 0.0
+
+    fund_results.sort(key=lambda item: (item["amount"], item["period_pnl"]), reverse=True)
+
+    total_start_mv = round(total_start_mv, 2)
+    total_invested = round(total_invested, 2)
+    total_outflow = round(total_outflow, 2)
+    total_cash_div = round(total_cash_div, 2)
+    period_pnl = round(total_amount + total_outflow + total_cash_div - total_start_mv - total_invested, 2)
+
+    return {
+        "date_bounds": {
+            "min_date": min_date,
+            "max_date": max_tx_date,
+            "latest_nav_date": latest_nav_date,
+            "effective_start": effective_start,
+            "effective_end": effective_end,
+            "last_synced_at": last_synced_at,
+        },
+        "summary": {
+            "fund_count": len(fund_results),
+            "current_holding_count": sum(1 for f in fund_results if f["is_current_holding"]),
+            "total_amount": total_amount,
+            "start_market_value": total_start_mv,
+            "total_invested": total_invested,
+            "total_outflow": total_outflow,
+            "cash_dividend": total_cash_div,
+            "period_pnl": period_pnl,
+        },
+        "portfolio": {
+            "start_date": effective_start,
+            "end_date": effective_end,
+            "actual_start_date": p_dates[0],
+            "actual_end_date": p_dates[-1],
+            "data": series_points,
+            "metrics_ljjz": _compute_series_metrics(p_dates, p_vals_ljjz, p_active_ljjz),
+            "metrics_dwjz": _compute_series_metrics(p_dates, p_vals_dwjz, p_active_dwjz),
+        },
+        "funds": fund_results,
+    }
+
+
+def get_ledger_positions_as_of(
+    as_of_date: Optional[str] = None,
+    db_path: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Return holding (fund_id, fund_name, shares) as of a specific date (inclusive)."""
+    if as_of_date is not None:
+        try:
+            datetime.date.fromisoformat(as_of_date)
+        except ValueError as exc:
+            raise ValueError("Invalid date format, expected YYYY-MM-DD") from exc
+
+    with get_connection(db_path) as conn:
+        bounds_row = conn.execute(
+            """
+            SELECT
+                MIN(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS max_date
+            FROM fund_transactions
+            """
+        ).fetchone()
+        min_date = bounds_row["min_date"] or ""
+        max_date = bounds_row["max_date"] or ""
+        effective_date_bound = as_of_date or max_date or datetime.date.today().isoformat()
+        source = "sqlite" if is_sqlite_mode(db_path) else "g002_pg"
+
+        if not min_date or effective_date_bound < min_date:
+            return {
+                "source": source,
+                "date": effective_date_bound,
+                "min_date": min_date,
+                "max_date": max_date,
+                "count": 0,
+                "items": [],
+            }
+
+        funds_rows = conn.execute(
+            "SELECT fund_id, fund_name FROM funds ORDER BY fund_id ASC"
+        ).fetchall()
+        tx_rows = conn.execute(
+            """
+            SELECT fund_id, effective_date, status, shares_delta
+            FROM fund_transactions
+            WHERE fund_id IS NOT NULL
+            ORDER BY effective_date ASC, confirm_date ASC, record_uid ASC
+            """
+        ).fetchall()
+
+    tx_by_fund: Dict[str, List[Any]] = defaultdict(list)
+    for row in tx_rows:
+        tx_by_fund[row["fund_id"]].append(row)
+
+    items: List[Dict[str, Any]] = []
+    for fund_row in funds_rows:
+        fid = fund_row["fund_id"]
+        all_tx = tx_by_fund.get(fid, [])
+        if not all_tx:
+            continue
+        tx_up_to_date = [
+            tx for tx in all_tx
+            if tx["status"] == "成功" and tx["effective_date"] <= effective_date_bound
+        ]
+        if not tx_up_to_date:
+            continue
+        opening = _compute_inferred_opening_shares(tx_up_to_date)
+        delta = sum(float(tx["shares_delta"]) for tx in tx_up_to_date)
+        holding_shares = max(opening + delta, 0.0)
+        if holding_shares <= 0.001:
+            continue
+        rounded_shares = round(holding_shares, 2)
+        if rounded_shares <= 0:
+            continue
+        items.append(
+            {
+                "fund_id": fid,
+                "fund_name": fund_row["fund_name"],
+                "shares": rounded_shares,
+            }
+        )
+
+    return {
+        "source": source,
+        "date": effective_date_bound,
+        "min_date": min_date,
+        "max_date": max_date,
+        "count": len(items),
+        "items": items,
     }

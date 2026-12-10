@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS public.fund_nav (
   CONSTRAINT fund_nav_daily_pkey PRIMARY KEY (fund_id, date)
 );
 
+CREATE INDEX IF NOT EXISTS idx_fund_nav_cover
+ON public.fund_nav (fund_id, date)
+INCLUDE (net_asset_value, accumulated_asset_value);
+
 CREATE OR REPLACE FUNCTION public.set_fund_nav_daily_updated_timestamp()
 RETURNS TRIGGER
 LANGUAGE plpgsql

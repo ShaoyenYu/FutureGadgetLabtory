@@ -328,6 +328,74 @@ class TestNavV2Endpoints(unittest.TestCase):
         self.assertEqual(self.portfolio_v2(start_date="bad").status_code, 400)
         self.batch_fetch.assert_not_awaited()
 
+    def test_v2_portfolio_include_funds_false_and_gzip(self):
+        resp_full = self.portfolio_v2()
+        self.assertEqual(resp_full.status_code, 200)
+        resp_compact = self.portfolio_v2(include_funds=False)
+        self.assertEqual(resp_compact.status_code, 200)
+        compact_payload = resp_compact.json()
+        self.assertEqual(compact_payload["funds"], [])
+        self.assertEqual(compact_payload["portfolio"], resp_full.json()["portfolio"])
+
+        # Large payload (>1024 bytes) should be gzipped when Accept-Encoding: gzip is sent
+        long_records = [
+            {"FSRQ": f"2026-01-{day:02d}", "DWJZ": 1.0 + day * 0.01, "LJJZ": 1.1 + day * 0.01}
+            for day in range(1, 31)
+        ]
+        self.batch_fetch.return_value = (
+            {"000001": long_records, "015202": long_records},
+            {"source": "g002_pg", "query_ms": 5.0, "fund_count": 2, "row_count": 60, "missing_cumulative_count": 0},
+        )
+        resp_gz = self.client.post(
+            "/api/v2/portfolio",
+            json={
+                "items": [{"code": "000001", "shares": 100}, {"code": "015202", "shares": 100}],
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-30",
+            },
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(resp_gz.status_code, 200)
+        self.assertEqual(resp_gz.headers.get("content-encoding"), "gzip")
+        self.assertEqual(len(resp_gz.json()["portfolio"]["data"]), 30)
+
+    def test_v2_portfolio_late_starting_fund_does_not_truncate_or_spike(self):
+        self.batch_fetch.return_value = (
+            {
+                "000001": [
+                    {"FSRQ": "2026-02-09", "DWJZ": 1.0, "LJJZ": 1.0},
+                    {"FSRQ": "2026-02-10", "DWJZ": 1.1, "LJJZ": 1.1},
+                    {"FSRQ": "2026-02-11", "DWJZ": 1.1, "LJJZ": 1.1},
+                    {"FSRQ": "2026-02-12", "DWJZ": 1.21, "LJJZ": 1.21},
+                ],
+                "015202": [
+                    {"FSRQ": "2026-02-11", "DWJZ": 2.0, "LJJZ": 2.0},
+                    {"FSRQ": "2026-02-12", "DWJZ": 2.0, "LJJZ": 2.0},
+                ],
+            },
+            {"source": "g002_pg", "query_ms": 5.0, "fund_count": 2, "row_count": 6, "missing_cumulative_count": 0},
+        )
+        resp = self.portfolio_v2(
+            items=[{"code": "000001", "shares": 100}, {"code": "015202", "shares": 1000}],
+            start_date="2026-02-09",
+            end_date="2026-02-12",
+        )
+        self.assertEqual(resp.status_code, 200)
+        portfolio = resp.json()["portfolio"]
+        self.assertEqual(portfolio["actual_start_date"], "2026-02-09")
+        self.assertEqual(portfolio["actual_end_date"], "2026-02-12")
+        series = portfolio["data"]
+        self.assertEqual([d["date"] for d in series], ["2026-02-09", "2026-02-10", "2026-02-11", "2026-02-12"])
+        self.assertAlmostEqual(series[1]["normalized_total_value"], 1.1, places=9)
+        self.assertAlmostEqual(series[1]["normalized_value"], 1.1, places=9)
+        # 2026-02-11: 015202 enters while 000001 is flat at 1.1 -> no artificial spike
+        self.assertAlmostEqual(series[2]["normalized_total_value"], 1.1, places=9)
+        self.assertAlmostEqual(series[2]["normalized_value"], 1.1, places=9)
+        # 2026-02-12: 000001 +10% (110->121), 015202 flat (2000->2000) -> 1.1 * (2121 / 2110)
+        expected_tail = 1.1 * (2121.0 / 2110.0)
+        self.assertAlmostEqual(series[3]["normalized_total_value"], expected_tail, places=9)
+        self.assertAlmostEqual(series[3]["normalized_value"], expected_tail, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()

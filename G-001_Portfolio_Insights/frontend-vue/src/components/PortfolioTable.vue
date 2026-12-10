@@ -42,6 +42,22 @@ const columns = [
         Import CSV
         <input type="file" accept=".csv" @change="state.importCsv($event)" />
       </label>
+      <div class="position-import-group">
+        <input
+          v-model="state.positionImportDate"
+          type="date"
+          class="position-date-input"
+          aria-label="Position snapshot date"
+        />
+        <button
+          type="button"
+          class="sort-order"
+          :disabled="state.importingPosition || !state.positionImportDate"
+          @click="state.importLedgerPositions"
+        >
+          {{ state.importingPosition ? '导入中...' : '导入仓位' }}
+        </button>
+      </div>
     </div>
     <div class="portfolio-head">
       <div

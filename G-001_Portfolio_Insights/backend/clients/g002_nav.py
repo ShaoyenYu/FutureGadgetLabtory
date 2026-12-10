@@ -42,6 +42,7 @@ def _get_pg_pool() -> ThreadedConnectionPool:
                 password=cfg["password"],
                 dbname=cfg["database"],
                 connect_timeout=10,
+                options=f"-c default_transaction_read_only=on -c statement_timeout={_STATEMENT_TIMEOUT_MS}",
             )
             return _PG_POOL
         except FileNotFoundError as exc:
@@ -75,12 +76,10 @@ def _execute_readonly_query(sql: str, params: Tuple[Any, ...]) -> List[Tuple[Any
                 raise psycopg2.InterfaceError("closed connection from pool")
             if not conn.autocommit:
                 conn.rollback()
+                conn.autocommit = True
             with conn.cursor() as cur:
-                cur.execute("BEGIN READ ONLY")
-                cur.execute(f"SET LOCAL statement_timeout = {_STATEMENT_TIMEOUT_MS}")
                 cur.execute(sql, params)
                 rows = cur.fetchall()
-            conn.rollback()
             return rows
         except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
             discard = True
@@ -110,8 +109,8 @@ def _execute_readonly_query(sql: str, params: Tuple[Any, ...]) -> List[Tuple[Any
 def _row_to_record(nav_date: datetime.date, unit_nav: Any, acc_nav: Any) -> Dict[str, Any]:
     return {
         "FSRQ": nav_date.isoformat(),
-        "DWJZ": str(unit_nav) if unit_nav is not None else None,
-        "LJJZ": str(acc_nav) if acc_nav is not None else None,
+        "DWJZ": unit_nav,
+        "LJJZ": acc_nav,
     }
 
 
@@ -123,7 +122,7 @@ def fetch_fund_nav_from_db(
     """Fetch single-fund NAV rows from G-002 public.fund_nav."""
     started = time.perf_counter()
     sql = (
-        "SELECT date, net_asset_value, accumulated_asset_value "
+        "SELECT date, net_asset_value::float8, accumulated_asset_value::float8 "
         "FROM public.fund_nav "
         "WHERE fund_id = %s AND date BETWEEN %s AND %s "
         "ORDER BY date ASC"
@@ -164,7 +163,7 @@ def fetch_funds_nav_batch_from_db(
 
     started = time.perf_counter()
     sql = (
-        "SELECT fund_id, date, net_asset_value, accumulated_asset_value "
+        "SELECT fund_id, date, net_asset_value::float8, accumulated_asset_value::float8 "
         "FROM public.fund_nav "
         "WHERE fund_id = ANY(%s) AND date BETWEEN %s AND %s "
         "ORDER BY fund_id, date ASC"

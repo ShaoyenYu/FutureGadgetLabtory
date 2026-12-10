@@ -5,6 +5,7 @@ export const THEME_KEY = 'ui:theme'
 export const FUND_NAME_CACHE_KEY = 'fund-name-cache'
 export const FUND_NAME_URL_CACHE_KEY = 'fund-name-url-cache'
 export const COLUMN_WIDTH_KEY = 'ui:column-widths'
+export const API_VERSION_KEY = 'ui:api-version'
 
 // 无记录时返回 undefined; JSON 非法时抛错, 由调用方处理
 const readJson = (key) => {
@@ -32,3 +33,6 @@ export const writeColumnWidths = (widths) => writeJson(COLUMN_WIDTH_KEY, widths)
 
 export const readTheme = () => localStorage.getItem(THEME_KEY)
 export const writeTheme = (value) => localStorage.setItem(THEME_KEY, value)
+
+export const readApiVersion = () => localStorage.getItem(API_VERSION_KEY)
+export const writeApiVersion = (value) => localStorage.setItem(API_VERSION_KEY, value)

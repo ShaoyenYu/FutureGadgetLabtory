@@ -18,6 +18,7 @@ if str(BACKEND_DIR) not in sys.path:
 from main import app  # noqa: E402
 from services.ledger_analytics import (  # noqa: E402
     get_fund_chart_data,
+    get_holdings_insights,
     get_ledger_summary,
     get_ledger_transactions,
     get_portfolio_chart_data,
@@ -440,6 +441,189 @@ class TestLedgerEndToEnd(unittest.TestCase):
         data = resp.json()
         self.assertEqual(data["fund_count"], summary["overview"]["fund_count"])
         self.assertAlmostEqual(data["cum_pnl_series"][-1], summary["overview"]["total_pnl"], places=2)
+
+    def test_holdings_insights_twr_and_endpoint(self) -> None:
+        # 1. Constant holding on 015202 from 2026-10-01 to 2026-10-31?
+        # In setUp, 015202 has: 10-01 @1.0000 (+100sh), 11-01 @1.2500 (+100sh), 12-01 @1.4000 (+10sh div), 12-08 @1.5000 (-50sh)
+        # Between 10-01 and 12-08, unit_nav goes 1.0 -> 1.25 -> 1.4 -> 1.5 (+50% total regardless of cash flows).
+        insights = get_holdings_insights(
+            start_date="2026-10-01",
+            end_date="2026-12-08",
+            fund_ids_param="015202",
+            db_path=self.db_path,
+        )
+        m_ljjz = insights["portfolio"]["metrics_ljjz"]
+        self.assertAlmostEqual(m_ljjz["return_ratio"], 0.50, places=4)
+        self.assertEqual(m_ljjz["max_drawdown"], 0.0)
+        self.assertEqual(m_ljjz["max_drawdown_days"], 0)
+        self.assertEqual(insights["summary"]["current_holding_count"], 1)
+        self.assertAlmostEqual(insights["funds"][0]["shares"], 160.0)
+
+        # 2. LJJZ vs DWJZ divergence + cleared fund participation
+        with get_connection(self.db_path) as conn:
+            upsert_funds(
+                conn,
+                [
+                    {
+                        "fund_id": "009999",
+                        "fund_name": "分红清仓测试基金",
+                        "latest_nav": 1.0000,
+                        "latest_acc_nav": 1.3000,
+                        "latest_nav_date": "2026-12-08",
+                    }
+                ],
+            )
+            upsert_nav_cache(
+                conn,
+                [
+                    {"fund_id": "009999", "nav_date": "2026-10-01", "unit_nav": 1.0000, "acc_nav": 1.0000},
+                    {"fund_id": "009999", "nav_date": "2026-11-01", "unit_nav": 0.9000, "acc_nav": 1.2000},
+                    {"fund_id": "009999", "nav_date": "2026-12-08", "unit_nav": 1.0000, "acc_nav": 1.3000},
+                ],
+            )
+            tx = [
+                normalize_transaction_record(
+                    {
+                        "交易状态": "成功",
+                        "币种": "人民币",
+                        "净值": "1.0000",
+                        "确认份额": "100.00",
+                        "确认费用": "0.00",
+                        "确认日期": "2026-10-02",
+                        "交易产品": "分红清仓测试基金",
+                        "委托类型": "申购",
+                        "交易日期": "2026-10-01",
+                        "合同号": "C_9999_BUY",
+                        "list_amount": "100.00元",
+                    },
+                    fund_id="009999",
+                ),
+                normalize_transaction_record(
+                    {
+                        "交易状态": "成功",
+                        "币种": "人民币",
+                        "净值": "0.9000",
+                        "确认份额": "100.00",
+                        "确认费用": "0.00",
+                        "确认日期": "2026-11-02",
+                        "交易产品": "分红清仓测试基金",
+                        "委托类型": "赎回",
+                        "交易日期": "2026-11-01",
+                        "合同号": "C_9999_SELL",
+                        "list_amount": "90.00元",
+                    },
+                    fund_id="009999",
+                ),
+            ]
+            upsert_transactions(conn, tx)
+            conn.commit()
+
+        div_insights = get_holdings_insights(
+            start_date="2026-10-01",
+            end_date="2026-12-08",
+            fund_ids_param="009999",
+            db_path=self.db_path,
+        )
+        f9999 = div_insights["funds"][0]
+        self.assertFalse(f9999["is_current_holding"])
+        self.assertAlmostEqual(f9999["shares"], 0.0)
+        # Held from 10-01 to 11-01: unit_nav 1.0 -> 0.9 (-10%), acc_nav 1.0 -> 1.2 (+20%)
+        self.assertAlmostEqual(f9999["metrics_dwjz"]["return_ratio"], -0.10, places=4)
+        self.assertAlmostEqual(f9999["metrics_ljjz"]["return_ratio"], 0.20, places=4)
+        self.assertAlmostEqual(div_insights["portfolio"]["metrics_dwjz"]["return_ratio"], -0.10, places=4)
+        self.assertAlmostEqual(div_insights["portfolio"]["metrics_ljjz"]["return_ratio"], 0.20, places=4)
+
+        client = TestClient(app)
+        resp = client.get("/api/ledger/holdings-insights?start_date=2026-10-01&end_date=2026-12-08")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertIn("portfolio", payload)
+        self.assertIn("summary", payload)
+        self.assertIn("funds", payload)
+        self.assertTrue(len(payload["portfolio"]["data"]) >= 3)
+        cleared_codes = [f["code"] for f in payload["funds"] if not f["is_current_holding"]]
+        self.assertIn("009999", cleared_codes)
+
+    def test_ledger_positions_as_of_date_and_endpoint(self):
+        from services.ledger_analytics import get_ledger_positions_as_of
+
+        # On 2026-10-15, 009999 was not bought yet? Wait: 009999 was bought on 2026-10-01 (100 shares) and redeemed on 2026-11-01.
+        # Add 009999 explicitly to verify pre-redeem vs post-redeem snapshot.
+        with get_connection(self.db_path) as conn:
+            upsert_funds(
+                conn,
+                [
+                    {
+                        "fund_id": "009999",
+                        "fund_name": "分红清仓测试基金",
+                        "latest_nav": 1.0000,
+                        "latest_acc_nav": 1.3000,
+                        "latest_nav_date": "2026-12-08",
+                    }
+                ],
+            )
+            upsert_transactions(
+                conn,
+                [
+                    normalize_transaction_record(
+                        {
+                            "交易状态": "成功",
+                            "币种": "人民币",
+                            "净值": "1.0000",
+                            "确认份额": "100.00",
+                            "确认费用": "0.00",
+                            "确认日期": "2026-10-02",
+                            "交易产品": "分红清仓测试基金",
+                            "委托类型": "申购",
+                            "交易日期": "2026-10-01",
+                            "合同号": "C_POS_BUY",
+                            "list_amount": "100.00元",
+                        },
+                        fund_id="009999",
+                    ),
+                    normalize_transaction_record(
+                        {
+                            "交易状态": "成功",
+                            "币种": "人民币",
+                            "净值": "0.9000",
+                            "确认份额": "100.00",
+                            "确认费用": "0.00",
+                            "确认日期": "2026-11-02",
+                            "交易产品": "分红清仓测试基金",
+                            "委托类型": "赎回",
+                            "交易日期": "2026-11-01",
+                            "合同号": "C_POS_SELL",
+                            "list_amount": "90.00元",
+                        },
+                        fund_id="009999",
+                    ),
+                ],
+            )
+            conn.commit()
+
+        mid_snapshot = get_ledger_positions_as_of(as_of_date="2026-10-15", db_path=self.db_path)
+        mid_map = {item["fund_id"]: item["shares"] for item in mid_snapshot["items"]}
+        self.assertEqual(mid_map.get("009999"), 100.0)
+
+        end_snapshot = get_ledger_positions_as_of(as_of_date="2026-11-15", db_path=self.db_path)
+        end_map = {item["fund_id"]: item["shares"] for item in end_snapshot["items"]}
+        self.assertNotIn("009999", end_map)
+
+        client = TestClient(app)
+        ok_resp = client.get("/api/ledger/positions", params={"date": "2026-10-15"})
+        self.assertEqual(ok_resp.status_code, 200)
+        ok_payload = ok_resp.json()
+        self.assertEqual(ok_payload["date"], "2026-10-15")
+        self.assertTrue(any(it["fund_id"] == "009999" and it["shares"] == 100.0 for it in ok_payload["items"]))
+
+        bad_resp = client.get("/api/ledger/positions", params={"date": "bad-date"})
+        self.assertEqual(bad_resp.status_code, 400)
+
+        pre_resp = client.get("/api/ledger/positions", params={"date": "2024-06-01"})
+        self.assertEqual(pre_resp.status_code, 200)
+        pre_payload = pre_resp.json()
+        self.assertEqual(pre_payload["count"], 0)
+        self.assertEqual(pre_payload["items"], [])
 
 
 if __name__ == "__main__":
