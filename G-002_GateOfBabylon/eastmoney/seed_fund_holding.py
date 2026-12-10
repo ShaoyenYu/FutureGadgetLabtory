@@ -1,9 +1,10 @@
 import argparse
 import asyncio
+import datetime
 import json
 import logging
 import os
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import psycopg2
 import yaml
@@ -15,6 +16,7 @@ from util.holdings import (
     FundHoldingReportRow,
     FundHoldingsBundle,
     fetch_fund_holdings_bundle,
+    fetch_recent_disclosed_funds,
     new_f10_client,
 )
 
@@ -160,6 +162,7 @@ def upsert_bundles(conn, bundles: List[FundHoldingsBundle]) -> Tuple[int, int, i
                 VALUES %s
                 ON CONFLICT (fund_id, report_date) DO UPDATE SET
                   report_type = EXCLUDED.report_type,
+                  publish_date = COALESCE(EXCLUDED.publish_date, public.fund_holding_report.publish_date),
                   net_asset_value_total = COALESCE(EXCLUDED.net_asset_value_total, public.fund_holding_report.net_asset_value_total),
                   stock_ratio = COALESCE(EXCLUDED.stock_ratio, public.fund_holding_report.stock_ratio),
                   bond_ratio = COALESCE(EXCLUDED.bond_ratio, public.fund_holding_report.bond_ratio),
@@ -201,27 +204,52 @@ def upsert_bundles(conn, bundles: List[FundHoldingsBundle]) -> Tuple[int, int, i
     return len(asset_values), len(report_values), len(detail_values)
 
 
+async def discover_recent_funds(
+    start_date: datetime.date,
+    end_date: datetime.date,
+    max_pages: int,
+) -> Dict[str, Dict[datetime.date, datetime.date]]:
+    async with new_f10_client(max_connections=5) as client:
+        return await fetch_recent_disclosed_funds(client, start_date, end_date, max_pages=max_pages)
+
+
 async def fetch_all_bundles(
     fund_ids: List[str],
     year: str,
     max_reports: int,
     concurrency: int,
+    publish_dates_by_fund: Optional[Dict[str, Dict[datetime.date, datetime.date]]] = None,
 ) -> List[FundHoldingsBundle]:
     semaphore = asyncio.Semaphore(concurrency)
 
     async def _one(client, fid: str) -> FundHoldingsBundle:
         async with semaphore:
-            return await fetch_fund_holdings_bundle(client, fid, year=year, max_reports=max_reports)
+            pub_map = (publish_dates_by_fund or {}).get(fid)
+            try:
+                return await fetch_fund_holdings_bundle(
+                    client,
+                    fid,
+                    year=year,
+                    max_reports=max_reports,
+                    publish_dates=pub_map,
+                )
+            except Exception as exc:
+                logging.error(f"fund={fid} 抓取/解析失败: {exc}")
+                return FundHoldingsBundle(fund_id=fid, errors=[f"fatal: {exc}"])
 
     async with new_f10_client(max_connections=max(concurrency, 10)) as client:
         return await asyncio.gather(*[_one(client, fid) for fid in fund_ids])
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="抓取基金披露持仓并写入 PostgreSQL")
+    today = datetime.date.today()
+    p = argparse.ArgumentParser(description="抓取基金披露持仓并写入 PostgreSQL（默认近 3 天冗余采集）")
     p.add_argument("--config", default=None, help="YAML 配置文件路径，默认 eastmoney/config.yaml")
     p.add_argument("--fund-ids", default=None, help="逗号分隔的基金代码列表，如 110011,005827")
     p.add_argument("--all-funds", action="store_true", help="从 public.fund_info 读取全部基金")
+    p.add_argument("--start-date", default=str(today - datetime.timedelta(days=3)), help="公告披露起始日期 YYYY-MM-DD（默认近 3 天）")
+    p.add_argument("--end-date", default=str(today), help="公告披露结束日期 YYYY-MM-DD（默认今天）")
+    p.add_argument("--max-notice-pages", type=int, default=200, help="近 N 天模式最多扫描 JJGG 公告页数，默认 200")
     p.add_argument("--year", default="", help="指定披露年份（默认空，拉取最近年份）")
     p.add_argument("--max-reports", type=int, default=4, help="每只基金最多保留最近 N 期报告，默认 4")
     p.add_argument("--concurrency", type=int, default=10, help="并发数，默认 10")
@@ -232,34 +260,71 @@ def parse_args():
 
 def main():
     args = parse_args()
-    if not args.fund_ids and not args.all_funds:
-        raise SystemExit("请指定 --fund-ids 或 --all-funds")
-
     cfg = load_yaml_config(args.config)
     tz = cfg.get("timezone") or "UTC"
     conn = get_conn(cfg)
     try:
         ensure_schema(conn, tz=tz)
+        publish_dates_by_fund: Optional[Dict[str, Dict[datetime.date, datetime.date]]] = None
         if args.fund_ids:
             fund_ids = [x.strip() for x in args.fund_ids.split(",") if x.strip()]
-        else:
+        elif args.all_funds:
             fund_ids = fetch_all_fund_ids(conn)
+        else:
+            start_date = datetime.date.fromisoformat(args.start_date)
+            end_date = datetime.date.fromisoformat(args.end_date)
+            if start_date > end_date:
+                raise SystemExit(f"start-date ({start_date}) 不能晚于 end-date ({end_date})")
+            discovered = asyncio.run(discover_recent_funds(start_date, end_date, args.max_notice_pages))
+            known_fund_ids = set(fetch_all_fund_ids(conn))
+            fund_ids = sorted(fid for fid in discovered if fid in known_fund_ids)
+            skipped = len(discovered) - len(fund_ids)
+            if skipped > 0:
+                logging.info(f"跳过未在 public.fund_info 中的基金数: {skipped}")
+            if not fund_ids:
+                logging.info(f"no periodic report disclosures in {start_date} ~ {end_date}")
+                return
+            publish_dates_by_fund = discovered
 
         logging.info(f"开始抓取基金持仓: funds={len(fund_ids)}, year={args.year or 'latest'}, max_reports={args.max_reports}")
         total_assets = 0
         total_reports = 0
         total_details = 0
+        total_partial_errors = 0
+        total_fatal_errors = 0
+        total_batches = (len(fund_ids) + args.batch_size - 1) // args.batch_size
 
-        for i in range(0, len(fund_ids), args.batch_size):
+        for batch_idx, i in enumerate(range(0, len(fund_ids), args.batch_size), start=1):
             batch = fund_ids[i:i + args.batch_size]
-            bundles = asyncio.run(fetch_all_bundles(batch, args.year, args.max_reports, args.concurrency))
+            bundles = asyncio.run(
+                fetch_all_bundles(
+                    batch,
+                    args.year,
+                    args.max_reports,
+                    args.concurrency,
+                    publish_dates_by_fund=publish_dates_by_fund,
+                )
+            )
+            batch_partial_errors = 0
+            batch_fatal_errors = 0
             for b in bundles:
                 if b.errors:
-                    logging.warning(f"fund={b.fund_id} 部分接口异常: {b.errors}")
+                    has_fatal = any(e.startswith("fatal:") for e in b.errors)
+                    if has_fatal:
+                        batch_fatal_errors += 1
+                    else:
+                        batch_partial_errors += 1
+                    if len(fund_ids) <= 50 or has_fatal:
+                        logging.warning(f"fund={b.fund_id} 接口异常: {b.errors}")
+            total_partial_errors += batch_partial_errors
+            total_fatal_errors += batch_fatal_errors
+            done_funds = min(i + len(batch), len(fund_ids))
+
             if args.dry_run:
                 logging.info(
-                    f"[dry-run] batch {i // args.batch_size + 1}: "
-                    f"reports={sum(len(b.reports) for b in bundles)}, details={sum(len(b.details) for b in bundles)}"
+                    f"[dry-run] batch {batch_idx}/{total_batches} (funds {done_funds}/{len(fund_ids)}): "
+                    f"reports={sum(len(b.reports) for b in bundles)}, details={sum(len(b.details) for b in bundles)}, "
+                    f"partial_errors={batch_partial_errors}, fatal_errors={batch_fatal_errors}"
                 )
             else:
                 a_cnt, r_cnt, d_cnt = upsert_bundles(conn, bundles)
@@ -267,12 +332,16 @@ def main():
                 total_reports += r_cnt
                 total_details += d_cnt
                 logging.info(
-                    f"batch {i // args.batch_size + 1} 写入完成: "
-                    f"assets={a_cnt}, reports={r_cnt}, details={d_cnt}"
+                    f"batch {batch_idx}/{total_batches} (funds {done_funds}/{len(fund_ids)}) 写入完成: "
+                    f"assets={a_cnt}, reports={r_cnt}, details={d_cnt}, "
+                    f"partial_errors={batch_partial_errors}, fatal_errors={batch_fatal_errors}"
                 )
 
         if not args.dry_run:
-            logging.info(f"全部完成: cumulative assets={total_assets}, reports={total_reports}, details={total_details}")
+            logging.info(
+                f"全部完成: cumulative assets={total_assets}, reports={total_reports}, details={total_details}, "
+                f"partial_errors={total_partial_errors}, fatal_errors={total_fatal_errors}"
+            )
     finally:
         conn.close()
 

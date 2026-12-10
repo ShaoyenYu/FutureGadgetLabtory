@@ -43,6 +43,12 @@ _F10_HEADERS = {
     ),
 }
 
+JJGG_URL = "https://api.fund.eastmoney.com/f10/JJGG"
+_PERIODIC_REPORT_INCLUDE_RE = re.compile(
+    r"(?:季度报告|季报|中期报告|半年度报告|半年报|年度报告|年报|定期报告)"
+)
+_PERIODIC_REPORT_EXCLUDE_RE = re.compile(r"(?:净值日报|净值公告|提示性公告)")
+
 
 class AssetInfoRow(BaseModel):
     asset_id: str
@@ -140,6 +146,26 @@ def infer_report_type(report_date: datetime.date) -> str:
     if md == (12, 31):
         return "FY"
     return "OTHER"
+
+
+def infer_report_date_from_title(title: str) -> Optional[datetime.date]:
+    text = (title or "").strip()
+    if not text:
+        return None
+    patterns = (
+        (r"(\d{4})\s*年\s*(?:第?\s*[1一]\s*季度|一季报)", 3, 31),
+        (r"(\d{4})\s*年\s*(?:第?\s*[2二]\s*季度|二季报|中期报告|半年度报告|半年报)", 6, 30),
+        (r"(\d{4})\s*年\s*(?:第?\s*[3三]\s*季度|三季报)", 9, 30),
+        (r"(\d{4})\s*年\s*(?:第?\s*[4四]\s*季度|四季报|年度报告|年报)", 12, 31),
+    )
+    for pat, month, day in patterns:
+        m = re.search(pat, text)
+        if m:
+            try:
+                return datetime.date(int(m.group(1)), month, day)
+            except ValueError:
+                return None
+    return None
 
 
 def _strip_tags(raw: str) -> str:
@@ -282,11 +308,12 @@ async def _get_with_retry(
     url: str,
     retries: int = 3,
     base_delay: float = 0.6,
+    params: Optional[Dict[str, Any]] = None,
 ) -> httpx.Response:
     last_exc: Optional[Exception] = None
     for attempt in range(retries + 1):
         try:
-            resp = await client.get(url)
+            resp = await client.get(url, params=params)
             if resp.status_code in (429, 502, 503, 514) and attempt < retries:
                 await asyncio.sleep(base_delay * (2 ** attempt))
                 continue
@@ -301,6 +328,56 @@ async def _get_with_retry(
     if last_exc:
         raise last_exc
     raise httpx.HTTPError("Request failed")
+
+
+async def fetch_recent_disclosed_funds(
+    client: httpx.AsyncClient,
+    start_date: datetime.date,
+    end_date: datetime.date,
+    max_pages: int = 200,
+) -> Dict[str, Dict[datetime.date, datetime.date]]:
+    """Scan Eastmoney JJGG periodic report notices and return fund_id -> {report_date: publish_date}."""
+    discovered: Dict[str, Dict[datetime.date, datetime.date]] = {}
+    for page in range(1, max_pages + 1):
+        resp = await _get_with_retry(
+            client,
+            JJGG_URL,
+            params={"fundcode": "", "pageIndex": page, "pageSize": 100, "type": 3},
+        )
+        payload = resp.json()
+        items = payload.get("Data") or []
+        if not items:
+            break
+
+        oldest_pub_date: Optional[datetime.date] = None
+        for item in items:
+            raw_pub = str(item.get("PUBLISHDATEDesc") or item.get("PUBLISHDATE") or "")[:10]
+            try:
+                pub_date = datetime.date.fromisoformat(raw_pub)
+            except ValueError:
+                continue
+            if oldest_pub_date is None or pub_date < oldest_pub_date:
+                oldest_pub_date = pub_date
+            if pub_date > end_date or pub_date < start_date:
+                continue
+
+            fund_id = str(item.get("FUNDCODE") or "").strip()
+            title = str(item.get("TITLE") or "").strip()
+            if not fund_id or not title:
+                continue
+            if not _PERIODIC_REPORT_INCLUDE_RE.search(title) or _PERIODIC_REPORT_EXCLUDE_RE.search(title):
+                continue
+
+            report_map = discovered.setdefault(fund_id, {})
+            report_date = infer_report_date_from_title(title)
+            if report_date is not None:
+                prev = report_map.get(report_date)
+                if prev is None or pub_date > prev:
+                    report_map[report_date] = pub_date
+
+        if oldest_pub_date is not None and oldest_pub_date < start_date:
+            break
+    return discovered
 
 
 async def fetch_stock_holdings(client: httpx.AsyncClient, fund_id: str, year: str = "") -> List[Dict[str, Any]]:
@@ -369,6 +446,7 @@ async def fetch_fund_holdings_bundle(
     fund_id: str,
     year: str = "",
     max_reports: int = 4,
+    publish_dates: Optional[Dict[datetime.date, datetime.date]] = None,
 ) -> FundHoldingsBundle:
     stock_res, bond_res, alloc_res = await asyncio.gather(
         fetch_stock_holdings(client, fund_id, year=year),
@@ -427,6 +505,7 @@ async def fetch_fund_holdings_bundle(
                 fund_id=fund_id,
                 report_date=report_date,
                 report_type=infer_report_type(report_date),
+                publish_date=(publish_dates or {}).get(report_date),
                 disclosure_scope="TOP_ONLY",
                 net_asset_value_total=nav_total,
                 stock_ratio=alloc.get("stock_ratio"),
