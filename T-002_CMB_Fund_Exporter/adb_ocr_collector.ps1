@@ -323,7 +323,7 @@ function Get-ListCards($lines) {
     $dateLines = @($kept | Where-Object { $_.text -match '^202\d-\d{2}-\d{2}$' -and $_.x0 -lt 450 } | Sort-Object yc)
     $cards = @()
     $prevBottom = 535
-    $prefixRe = '^(定投|红利|分红|买入|申购|认购|赎回|卖出|转换|定投撤单|撤单|强增|强减)(.+)$'
+    $prefixRe = '^(定投|红利|分红|购买|买入|申购|认购|赎回|卖出|转换|定投撤单|撤单|强增|强减)(.+)$'
     foreach ($dl in $dateLines) {
         $topBound = $prevBottom
         $botBound = $dl.y1 + 18
@@ -452,6 +452,28 @@ function Build-LabelMap($lines, [int]$minY) {
     return $map
 }
 
+function Normalize-DateField([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $t = $Text.Trim()
+    if ($t -match '(202\d-\d{2}-\d{2})') { return $matches[1] }
+    if ($t -match '^(202\d)[一·•．。,/\-—–\.]?(0[1-9]|1[0-2])[一·•．。,/\-—–\.]?([0-3]\d)$') {
+        return "$($matches[1])-$($matches[2])-$($matches[3])"
+    }
+    if ($t -match '^(202\d)[一·•．。,/\-—–\.]?(0[1-9]|1[0-2])[一·•．。,/\-—–\.]?([1-9])$') {
+        return "$($matches[1])-$($matches[2])-0$($matches[3])"
+    }
+    if ($t -match '^(202\d)[一·•．。,/\-—–\.]?([1-9])[一·•．。,/\-—–\.]([0-3]\d)$') {
+        return "$($matches[1])-0$($matches[2])-$($matches[3])"
+    }
+    if ($t -match '^(202\d)[一·•．。,/\-—–\.]?([1-9])([123]\d)$') {
+        return "$($matches[1])-0$($matches[2])-$($matches[3])"
+    }
+    if ($t -match '^(202\d)[一·•．。,/\-—–\.]?([1-9])[一·•．。,/\-—–\.]?([1-9])$') {
+        return "$($matches[1])-0$($matches[2])-0$($matches[3])"
+    }
+    return $t
+}
+
 function Parse-DetailRecord($ocrTop, $ocrBot, $card) {
     $labelsTop = Build-LabelMap $ocrTop 500
     $valsTop = @($ocrTop | Where-Object { $_.x0 -gt 320 -and $_.y0 -ge 500 } | Sort-Object y0, x0)
@@ -499,7 +521,7 @@ function Parse-DetailRecord($ocrTop, $ocrBot, $card) {
 
     $confirmDate = Pair-Field $labelsBot $valsBot @("确认日期")
     if (-not $confirmDate) { $confirmDate = Pair-Field $labelsTop $valsTop @("确认日期") }
-    if ($confirmDate -match '(202\d-\d{2}-\d{2})') { $confirmDate = $matches[1] }
+    $confirmDate = Normalize-DateField $confirmDate
 
     $wtype = Pair-Field $labelsBot $valsBot @("委托类型", "业务类型", "交易类型")
     if (-not $wtype) { $wtype = Pair-Field $labelsTop $valsTop @("委托类型", "业务类型", "交易类型") }
@@ -507,9 +529,8 @@ function Parse-DetailRecord($ocrTop, $ocrBot, $card) {
 
     $tradeDate = Pair-Field $labelsBot $valsBot @("交易日期", "委托日期", "申请日期")
     if (-not $tradeDate) { $tradeDate = Pair-Field $labelsTop $valsTop @("交易日期", "委托日期", "申请日期") }
-    if ($tradeDate -match '(202\d-\d{2}-\d{2})') {
-        $tradeDate = $matches[1]
-    } elseif (-not $tradeDate -and $wtype -match '红利|分红') {
+    $tradeDate = Normalize-DateField $tradeDate
+    if (-not $tradeDate -and $wtype -match '红利|分红') {
         $tradeDate = "--"
     }
 
