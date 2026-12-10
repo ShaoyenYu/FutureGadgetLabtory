@@ -13,6 +13,7 @@ const props = defineProps({
 
 const chartEl = ref(null)
 let chartInstance = null
+let resizeObserver = null
 
 const fmtMoney = (val) => {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return '--'
@@ -362,10 +363,18 @@ onMounted(async () => {
   await nextTick()
   renderChart()
   window.addEventListener('resize', handleResize)
+  if (typeof ResizeObserver !== 'undefined' && chartEl.value) {
+    resizeObserver = new ResizeObserver(() => handleResize())
+    resizeObserver.observe(chartEl.value)
+  }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
   if (chartInstance) {
     chartInstance.dispose()
     chartInstance = null
