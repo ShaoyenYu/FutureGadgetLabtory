@@ -10,6 +10,7 @@ from util.holdings import build_asset_id
 
 QUOTE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
 CLIST_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+CLIST_FALLBACK_URL = "https://push2delay.eastmoney.com/api/qt/clist/get"
 _QUOTE_FIELDS = "f57,f58,f127,f128,f116,f117,f189"
 _CLIST_FIELDS = "f12,f13,f14,f20,f21,f26,f100,f102"
 MARKET_FS_MAP = {
@@ -211,16 +212,19 @@ async def _fetch_clist_page(
         "fields": _CLIST_FIELDS,
     }
     last_exc: Optional[Exception] = None
+    urls = (CLIST_URL, CLIST_FALLBACK_URL)
     async with semaphore:
         for attempt in range(retries + 1):
+            await asyncio.sleep(0.15)
+            url = urls[attempt % len(urls)]
             try:
-                resp = await client.get(CLIST_URL, params=params)
+                resp = await client.get(url, params=params)
                 if resp.status_code in (429, 502, 503, 514) and attempt < retries:
                     await asyncio.sleep(base_delay * (2 ** attempt))
                     continue
                 resp.raise_for_status()
                 return resp.json()
-            except (httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
+            except (httpx.HTTPError, ValueError) as exc:
                 last_exc = exc
                 if attempt < retries:
                     await asyncio.sleep(base_delay * (2 ** attempt))

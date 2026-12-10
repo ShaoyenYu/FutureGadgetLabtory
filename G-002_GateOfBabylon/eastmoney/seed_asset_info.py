@@ -203,7 +203,7 @@ def parse_args():
     p.add_argument("--all-assets", action="store_true", help="全量补全 public.asset_info 中的 STOCK 标的")
     p.add_argument("--missing-only", action="store_true", help="仅补全 industry IS NULL 的 STOCK 标的")
     p.add_argument("--asset-ids", default=None, help="逗号分隔的 asset_id 列表，用于定向测试")
-    p.add_argument("--concurrency", type=int, default=8, help="clist/get 分页并发数，默认 8")
+    p.add_argument("--concurrency", type=int, default=4, help="clist/get 分页并发数，默认 4")
     p.add_argument("--batch-size", type=int, default=500, help="分批入库大小，默认 500")
     p.add_argument("--dry-run", action="store_true", help="仅抓取和校验，不写入数据库")
     return p.parse_args()
