@@ -10,12 +10,14 @@ from api.fund_holdings import router as fund_holdings_router
 from api.fund_info import router as fund_name_router
 from api.fund_ledger import router as fund_ledger_router
 from clients.g002_nav import close_pg_pool
+from services.ledger_db import close_ledger_pg_pool
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
     close_pg_pool()
+    close_ledger_pg_pool()
 
 
 app = FastAPI(lifespan=lifespan)

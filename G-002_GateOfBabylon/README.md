@@ -28,6 +28,7 @@ G-002_GateOfBabylon 是一个基金数据抓取与入库工具集，提供东方
   - [schema/fund_info.sql](schema/fund_info.sql)：基金基础信息表结构与触发器
   - [schema/fund_nav_daily.sql](schema/fund_nav_daily.sql)：基金每日净值表结构与触发器
   - [schema/fund_holding.sql](schema/fund_holding.sql)：标的元数据、基金持仓报告与明细表结构与触发器
+  - [schema/fund_ledger.sql](schema/fund_ledger.sql)：T-002 / G-001 基金交易账本表结构与触发器（`ledger` schema）
 - `scripts/`
   - [scripts/run_hourly.sh](scripts/run_hourly.sh)：每小时净值同步脚本
   - [scripts/run_daily_holding.sh](scripts/run_daily_holding.sh)：每日近 3 天持仓与标的元数据冗余同步脚本
@@ -109,3 +110,8 @@ python eastmoney/seed_asset_info.py --config eastmoney/config.yaml --missing-onl
 - `public.asset_info`：标的静态元数据维表（主键：`asset_id`，如 `STOCK:SH:600519`、`BOND:CN:272400007`、`CASH:CNY`）
 - `public.fund_holding_report`：基金持仓披露报告与大类资产配置表（主键：`fund_id`, `report_date`）
 - `public.fund_holding_detail`：基金持仓标的明细表（主键：`fund_id`, `report_date`, `asset_id`）
+- `ledger.funds`：账本基金维度表（主键：`fund_id`）
+- `ledger.fund_name_aliases`：基金原始名称别名映射表（主键：`raw_name`）
+- `ledger.fund_nav_cache`：账本基金净值缓存表（主键：`fund_id`, `nav_date`）
+- `ledger.fund_transactions`：基金历史交易明细表（主键：`record_uid`）
+- `ledger.sync_metadata`：账本同步元数据表（主键：`key`）

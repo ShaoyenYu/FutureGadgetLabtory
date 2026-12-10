@@ -15,12 +15,13 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-import yaml
-
 from services.ledger_db import (
+    DEFAULT_PG_CONFIG,
     get_connection,
     get_db_path,
     init_db,
+    is_sqlite_mode,
+    load_pg_config,
     normalize_transaction_record,
     set_sync_meta,
     upsert_aliases,
@@ -31,7 +32,6 @@ from services.ledger_db import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PG_CONFIG = REPO_ROOT / "G-002_GateOfBabylon" / "eastmoney" / "config.yaml"
 DEFAULT_T002_CACHE_DIR = REPO_ROOT / "T-002_CMB_Fund_Exporter" / ".cache"
 
 _SHARE_CLASS_TAIL_RE = re.compile(r"([ACEHI])(?:类)?(?:\s*\(?(?:LOF|QDII|人民币)\)?)?$", re.I)
@@ -76,18 +76,6 @@ def name_similarity(a: str, b: str) -> float:
     if na[:4] == nb[:4]:
         bonus += 0.05
     return min(1.0, max(0.0, 0.72 * seq + 0.28 * jaccard + bonus))
-
-
-def load_pg_config(config_path: Optional[str | Path] = None) -> Dict[str, Any]:
-    path = Path(
-        config_path
-        or os.environ.get("G002_PG_CONFIG_PATH", "").strip()
-        or DEFAULT_PG_CONFIG
-    )
-    if not path.is_file():
-        raise FileNotFoundError(f"G-002 PG config not found: {path}")
-    with path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
 
 
 def connect_pg(cfg: Dict[str, Any]):
@@ -515,7 +503,7 @@ def sync_ledger(
     pg_config_path: Optional[str | Path] = None,
     skip_pg: bool = False,
 ) -> Dict[str, Any]:
-    resolved_db = init_db(db_path)
+    resolved_db = init_db(db_path=db_path, pg_config_path=pg_config_path)
     paths = [Path(p) for p in input_paths] if input_paths else discover_default_inputs()
     raw_records = load_raw_records(paths)
 
@@ -532,7 +520,7 @@ def sync_ledger(
             pg_error = str(exc)
 
     try:
-        with get_connection(resolved_db) as conn:
+        with get_connection(db_path=db_path, pg_config_path=pg_config_path) as conn:
             name_to_id, funds_meta, unmatched = resolve_fund_mappings(
                 raw_names=raw_names,
                 nav_samples=nav_samples,
@@ -570,8 +558,10 @@ def sync_ledger(
         if pg_conn is not None:
             pg_conn.close()
 
+    sqlite_mode = is_sqlite_mode(db_path)
     return {
-        "db_path": str(get_db_path(resolved_db)),
+        "backend": "sqlite" if sqlite_mode else "postgres",
+        "db_path": str(get_db_path(resolved_db)) if sqlite_mode else str(resolved_db),
         "input_files": [str(p) for p in paths],
         "raw_rows_read": len(raw_records),
         "transactions_upserted": tx_count,

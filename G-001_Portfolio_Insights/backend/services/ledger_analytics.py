@@ -75,8 +75,8 @@ def get_ledger_summary(
         bounds_row = conn.execute(
             """
             SELECT
-                MIN(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS min_date,
-                MAX(CASE WHEN effective_date GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN effective_date END) AS max_date,
+                MIN(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS min_date,
+                MAX(CASE WHEN LENGTH(effective_date) = 10 AND effective_date LIKE '20__-__-__' THEN effective_date END) AS max_date,
                 COUNT(*) AS total_records,
                 SUM(CASE WHEN fund_id IS NULL THEN 1 ELSE 0 END) AS unmatched_count
             FROM fund_transactions
@@ -105,7 +105,7 @@ def get_ledger_summary(
                 COUNT(t.record_uid) AS tx_count
             FROM funds f
             LEFT JOIN fund_transactions t ON t.fund_id = f.fund_id
-            GROUP BY f.fund_id
+            GROUP BY f.fund_id, f.fund_name, f.latest_nav, f.latest_nav_date
             ORDER BY tx_count DESC, f.fund_id ASC
             """
         ).fetchall()
@@ -114,7 +114,7 @@ def get_ledger_summary(
             {
                 "fund_id": r["fund_id"],
                 "fund_name": r["fund_name"],
-                "tx_count": r["tx_count"],
+                "tx_count": int(r["tx_count"] or 0),
             }
             for r in funds_rows
         ]
@@ -321,8 +321,8 @@ def get_ledger_summary(
             "latest_nav_date": latest_nav_date,
             "effective_start": effective_start,
             "effective_end": effective_end,
-            "total_records": bounds_row["total_records"] or 0,
-            "unmatched_count": bounds_row["unmatched_count"] or 0,
+            "total_records": int(bounds_row["total_records"] or 0),
+            "unmatched_count": int(bounds_row["unmatched_count"] or 0),
             "last_synced_at": sync_row["value"] if sync_row else None,
         },
         "funds_options": funds_options,
@@ -397,7 +397,9 @@ def get_ledger_transactions(
 
     if keyword and keyword.strip():
         kw = f"%{keyword.strip()}%"
-        where_clauses.append("(t.raw_fund_name LIKE ? OR COALESCE(f.fund_name, '') LIKE ? OR COALESCE(t.fund_id, '') LIKE ? OR t.contract_no LIKE ?)")
+        where_clauses.append(
+            "(LOWER(t.raw_fund_name) LIKE LOWER(?) OR LOWER(COALESCE(f.fund_name, '')) LIKE LOWER(?) OR LOWER(COALESCE(t.fund_id, '')) LIKE LOWER(?) OR LOWER(t.contract_no) LIKE LOWER(?))"
+        )
         params.extend([kw, kw, kw, kw])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
@@ -429,7 +431,7 @@ def get_ledger_transactions(
         ).fetchall()
 
     return {
-        "total": total,
+        "total": int(total or 0),
         "page": page,
         "page_size": page_size,
         "items": [dict(r) for r in rows],
