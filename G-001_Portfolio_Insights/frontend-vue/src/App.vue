@@ -325,7 +325,7 @@ const tableState = reactive({
         :class="{ active: activeTab === 'ledger' }"
         @click="activeTab = 'ledger'"
       >
-        交易与持仓账本
+        交易流水与持仓
       </button>
     </div>
 

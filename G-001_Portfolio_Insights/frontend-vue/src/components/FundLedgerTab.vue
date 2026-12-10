@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   getLedgerFundChart,
   getLedgerPortfolioChart,
@@ -7,8 +7,11 @@ import {
   getLedgerTransactions,
   postLedgerSync
 } from '../api/client'
+import { enhanceDateRange } from '../utils/dateRangePicker'
+import { formatDate } from '../utils/format'
 import FundTradeChart from './FundTradeChart.vue'
 import PortfolioLedgerChart from './PortfolioLedgerChart.vue'
+import '../date-range.css'
 
 const props = defineProps({
   theme: { type: String, default: 'light' }
@@ -35,6 +38,8 @@ const CATEGORY_LABELS = {
 }
 
 // ---------- 筛选与状态 ----------
+const dateRangeRef = ref(null)
+const todayStr = formatDate(new Date())
 const startDate = ref('')
 const endDate = ref('')
 const selectedCategories = ref([]) // empty = all
@@ -63,8 +68,21 @@ const portfolioChartLoading = ref(false)
 const portfolioRightAxis = ref('pnl') // 'pnl' | 'return'
 const showCapitalOverlay = ref(true)
 
+const loadIntSetting = (key, fallback, min, max) => {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return fallback
+    const parsed = parseInt(raw, 10)
+    if (!Number.isFinite(parsed)) return fallback
+    return Math.min(max, Math.max(min, parsed))
+  } catch {
+    return fallback
+  }
+}
+
 const gridPage = ref(1)
-const gridPageSize = 6
+const gridColumns = ref(loadIntSetting('g001_ledger_grid_cols', 3, 1, 6))
+const gridPageSize = ref(loadIntSetting('g001_ledger_grid_page_size', 20, 1, 100))
 const gridCharts = ref({}) // fund_id -> chartData
 const gridLoading = ref(false)
 
@@ -129,11 +147,11 @@ const selectedHoldingSummary = computed(() => {
   return rawHoldings.value.find((h) => h.fund_id === selectedChartFundId.value) || null
 })
 
-const totalGridPages = computed(() => Math.max(1, Math.ceil(sortedHoldings.value.length / gridPageSize)))
+const totalGridPages = computed(() => Math.max(1, Math.ceil(sortedHoldings.value.length / gridPageSize.value)))
 
 const pagedGridHoldings = computed(() => {
-  const start = (gridPage.value - 1) * gridPageSize
-  return sortedHoldings.value.slice(start, start + gridPageSize)
+  const start = (gridPage.value - 1) * gridPageSize.value
+  return sortedHoldings.value.slice(start, start + gridPageSize.value)
 })
 
 const totalTxPages = computed(() => Math.max(1, Math.ceil((txData.value?.total || 0) / (txData.value?.page_size || 50))))
@@ -234,24 +252,30 @@ const fetchGridCharts = async () => {
     gridCharts.value = {}
     return
   }
+  const missing = targets.filter((h) => !gridCharts.value[h.fund_id])
+  if (!missing.length) return
   gridLoading.value = true
   try {
-    const entries = await Promise.all(
-      targets.map(async (h) => {
-        try {
-          const resp = await getLedgerFundChart(h.fund_id, {
-            start_date: startDate.value || undefined,
-            end_date: endDate.value || undefined
-          })
-          return [h.fund_id, resp.data]
-        } catch {
-          return [h.fund_id, null]
-        }
-      })
-    )
     const next = { ...gridCharts.value }
-    for (const [fid, data] of entries) {
-      if (data) next[fid] = data
+    const batchSize = 6
+    for (let i = 0; i < missing.length; i += batchSize) {
+      const batch = missing.slice(i, i + batchSize)
+      const entries = await Promise.all(
+        batch.map(async (h) => {
+          try {
+            const resp = await getLedgerFundChart(h.fund_id, {
+              start_date: startDate.value || undefined,
+              end_date: endDate.value || undefined
+            })
+            return [h.fund_id, resp.data]
+          } catch {
+            return [h.fund_id, null]
+          }
+        })
+      )
+      for (const [fid, data] of entries) {
+        if (data) next[fid] = data
+      }
     }
     gridCharts.value = next
   } finally {
@@ -303,8 +327,51 @@ const toggleCategory = (key) => {
   refreshAll()
 }
 
+const normalizeDateInput = (val) => {
+  const s = String(val || '').trim().replace(/[/.]/g, '-')
+  if (!s) return ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null
+  const dt = new Date(`${s}T00:00:00`)
+  if (Number.isNaN(dt.getTime()) || formatDate(dt) !== s) return null
+  return s
+}
+
+const onDateRangeChange = () => {
+  const normStart = normalizeDateInput(startDate.value)
+  const normEnd = normalizeDateInput(endDate.value)
+  if (normStart === null || normEnd === null) return
+  let s = normStart
+  let e = normEnd
+  if (s && e && s > e) {
+    const tmp = s
+    s = e
+    e = tmp
+  }
+  startDate.value = s
+  endDate.value = e
+  refreshAll()
+}
+
+const clampInt = (val, fallback, min, max) => {
+  const n = parseInt(val, 10)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+const onGridColumnsChange = (event) => {
+  const next = clampInt(event.target.value, gridColumns.value, 1, 6)
+  gridColumns.value = next
+  event.target.value = String(next)
+}
+
+const onGridPageSizeChange = (event) => {
+  const next = clampInt(event.target.value, gridPageSize.value, 1, 100)
+  gridPageSize.value = next
+  event.target.value = String(next)
+}
+
 const applyQuickRange = (preset) => {
-  const maxEnd = dateBounds.value.latest_nav_date || dateBounds.value.max_date || new Date().toISOString().slice(0, 10)
+  const maxEnd = dateBounds.value.latest_nav_date || dateBounds.value.max_date || formatDate(new Date())
   const minStart = dateBounds.value.min_date || '2026-01-01'
   const endDt = new Date(`${maxEnd}T00:00:00`)
 
@@ -314,23 +381,49 @@ const applyQuickRange = (preset) => {
   } else if (preset === '1M') {
     const s = new Date(endDt)
     s.setMonth(s.getMonth() - 1)
-    startDate.value = s.toISOString().slice(0, 10)
+    startDate.value = formatDate(s)
     endDate.value = maxEnd
   } else if (preset === '3M') {
     const s = new Date(endDt)
     s.setMonth(s.getMonth() - 3)
-    startDate.value = s.toISOString().slice(0, 10)
+    startDate.value = formatDate(s)
     endDate.value = maxEnd
   } else if (preset === '6M') {
     const s = new Date(endDt)
     s.setMonth(s.getMonth() - 6)
-    startDate.value = s.toISOString().slice(0, 10)
+    startDate.value = formatDate(s)
     endDate.value = maxEnd
   } else if (preset === 'YTD') {
     startDate.value = `${endDt.getFullYear()}-01-01`
     endDate.value = maxEnd
   }
   refreshAll()
+}
+
+const handleKeydown = (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return
+  const tag = e.target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+
+  if (chartMode.value === 'grid' && totalGridPages.value > 1) {
+    if (e.key === 'ArrowLeft' && gridPage.value > 1) {
+      e.preventDefault()
+      gridPage.value--
+    } else if (e.key === 'ArrowRight' && gridPage.value < totalGridPages.value) {
+      e.preventDefault()
+      gridPage.value++
+    }
+  } else if (chartMode.value === 'single' && sortedHoldings.value.length > 1) {
+    const idx = sortedHoldings.value.findIndex((h) => h.fund_id === selectedChartFundId.value)
+    if (e.key === 'ArrowLeft' && idx > 0) {
+      e.preventDefault()
+      selectedChartFundId.value = sortedHoldings.value[idx - 1].fund_id
+    } else if (e.key === 'ArrowRight' && idx >= 0 && idx < sortedHoldings.value.length - 1) {
+      e.preventDefault()
+      selectedChartFundId.value = sortedHoldings.value[idx + 1].fund_id
+    }
+  }
 }
 
 const selectFundFromRow = (fundId) => {
@@ -352,12 +445,42 @@ watch(gridPage, () => {
   if (chartMode.value === 'grid') fetchGridCharts()
 })
 
+watch(gridColumns, (val) => {
+  const clamped = clampInt(val, 3, 1, 6)
+  if (clamped !== val) {
+    gridColumns.value = clamped
+    return
+  }
+  try {
+    localStorage.setItem('g001_ledger_grid_cols', String(clamped))
+  } catch {}
+})
+
+watch(gridPageSize, (val) => {
+  const clamped = clampInt(val, 20, 1, 100)
+  if (clamped !== val) {
+    gridPageSize.value = clamped
+    return
+  }
+  try {
+    localStorage.setItem('g001_ledger_grid_page_size', String(clamped))
+  } catch {}
+  gridPage.value = 1
+  if (chartMode.value === 'grid') fetchGridCharts()
+})
+
 watch(txPage, () => {
   fetchTransactions()
 })
 
 onMounted(() => {
+  if (dateRangeRef.value) enhanceDateRange(dateRangeRef.value)
+  window.addEventListener('keydown', handleKeydown)
   refreshAll()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 </script>
 
@@ -375,9 +498,35 @@ onMounted(() => {
             <button class="chip-btn" @click="applyQuickRange('6M')">近6月</button>
             <button class="chip-btn" @click="applyQuickRange('YTD')">今年以来</button>
           </div>
-          <input v-model="startDate" type="date" class="date-input" @change="refreshAll" />
-          <span class="muted">至</span>
-          <input v-model="endDate" type="date" class="date-input" @change="refreshAll" />
+          <div ref="dateRangeRef" class="date-range ledger-date-range">
+            <input
+              v-model="startDate"
+              type="text"
+              data-date-input
+              class="ledger-date-input"
+              placeholder="yyyy-MM-dd"
+              maxlength="10"
+              autocomplete="off"
+              :max="todayStr"
+              aria-label="开始日期"
+              @change="onDateRangeChange"
+              @keyup.enter="onDateRangeChange"
+            />
+            <span class="range-sep">至</span>
+            <input
+              v-model="endDate"
+              type="text"
+              data-date-input
+              class="ledger-date-input"
+              placeholder="yyyy-MM-dd"
+              maxlength="10"
+              autocomplete="off"
+              :max="todayStr"
+              aria-label="结束日期"
+              @change="onDateRangeChange"
+              @keyup.enter="onDateRangeChange"
+            />
+          </div>
         </div>
 
         <div class="filter-group">
@@ -484,7 +633,7 @@ onMounted(() => {
     <div class="panel">
       <div class="section-header">
         <div class="section-title-group">
-          <span class="section-title">{{ chartMode === 'portfolio' ? '持仓基金整体走势与盈亏' : '基金净值与交易行为标注' }}</span>
+          <span class="section-title">{{ chartMode === 'portfolio' ? '持仓基金整体走势与盈亏' : '交易记录' }}</span>
           <span v-if="chartMode !== 'portfolio'" class="muted legend-hint">
             <i class="dot dot-dca"></i>定投(基础)
             <i class="dot dot-purchase"></i>申购(凸显)
@@ -524,6 +673,43 @@ onMounted(() => {
               </button>
             </div>
           </template>
+          <template v-if="chartMode === 'grid'">
+            <label class="grid-setting-label">
+              <span>列数</span>
+              <input
+                :value="gridColumns"
+                type="number"
+                min="1"
+                max="6"
+                step="1"
+                class="grid-setting-input"
+                @change="onGridColumnsChange"
+                @keyup.enter="$event.target.blur()"
+              />
+            </label>
+            <label class="grid-setting-label">
+              <span>每页</span>
+              <input
+                :value="gridPageSize"
+                type="number"
+                min="1"
+                max="100"
+                step="1"
+                list="grid-page-size-presets"
+                class="grid-setting-input"
+                @change="onGridPageSizeChange"
+                @keyup.enter="$event.target.blur()"
+              />
+              <datalist id="grid-page-size-presets">
+                <option value="6" />
+                <option value="9" />
+                <option value="12" />
+                <option value="20" />
+                <option value="30" />
+                <option value="50" />
+              </datalist>
+            </label>
+          </template>
           <div class="mode-switch">
             <button
               class="chip-btn"
@@ -553,28 +739,7 @@ onMounted(() => {
       <div v-if="chartMode === 'single'">
         <div v-if="singleChartLoading" class="empty-state">加载净值与交易图表...</div>
         <div v-else-if="!singleChartData" class="empty-state">暂无可展示的基金图表数据</div>
-        <div v-else-if="chartMode === 'portfolio'">
-        <div v-if="portfolioChartLoading" class="empty-state">加载整体持仓与盈亏图表...</div>
-        <div v-else-if="!portfolioChartData || !portfolioChartData.dates?.length" class="empty-state">暂无可展示的整体持仓图表数据</div>
         <div v-else>
-          <div class="single-chart-title">
-            <b>持仓基金整体走势</b>
-            <span v-if="portfolioChartData.has_pre_period_position" class="warn-tag" title="部分基金存在采集窗口之前的历史底仓，已按最小份额缺口反推期初市值并计入基准">
-              含历史底仓
-            </span>
-          </div>
-          <PortfolioLedgerChart
-            :chart-data="portfolioChartData"
-            :overview="overview"
-            :theme="theme"
-            :right-axis-mode="portfolioRightAxis"
-            :show-capital="showCapitalOverlay"
-            :height="400"
-          />
-        </div>
-      </div>
-
-      <div v-else>
           <div class="single-chart-title">
             <b>{{ singleChartData.fund_id }} {{ singleChartData.fund_name }}</b>
             <span
@@ -619,7 +784,11 @@ onMounted(() => {
       <div v-else>
         <div v-if="gridLoading" class="empty-state">加载多基金图表网格...</div>
         <div v-else-if="!pagedGridHoldings.length" class="empty-state">暂无匹配基金</div>
-        <div v-else class="chart-grid-2col">
+        <div
+          v-else
+          class="chart-grid"
+          :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }"
+        >
           <div v-for="h in pagedGridHoldings" :key="h.fund_id" class="grid-chart-card">
             <div class="grid-card-head">
               <a href="javascript:void(0)" class="fund-link" @click="selectFundFromRow(h.fund_id)">
@@ -638,9 +807,9 @@ onMounted(() => {
             <div v-else class="empty-state small">暂无净值数据</div>
           </div>
         </div>
-        <div v-if="totalGridPages > 1" class="pagination-bar">
+        <div v-if="sortedHoldings.length > 0" class="pagination-bar">
           <button class="chip-btn" :disabled="gridPage <= 1" @click="gridPage--">上一页</button>
-          <span class="muted">第 {{ gridPage }} / {{ totalGridPages }} 页 (共 {{ sortedHoldings.length }} 只基金)</span>
+          <span class="muted">第 {{ gridPage }} / {{ totalGridPages }} 页 (共 {{ sortedHoldings.length }} 只基金 · ←/→ 翻页)</span>
           <button class="chip-btn" :disabled="gridPage >= totalGridPages" @click="gridPage++">下一页</button>
         </div>
       </div>
@@ -852,6 +1021,61 @@ onMounted(() => {
   padding: 5px 10px;
   font-size: 13px;
 }
+.ledger-date-range {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  height: 30px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 4px;
+}
+.ledger-date-range:focus-within {
+  border-color: var(--primary);
+}
+.ledger-date-input {
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-radius: 4px;
+  width: 96px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+}
+.ledger-date-input:focus {
+  outline: none;
+}
+.ledger-date-input.drp-active {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.ledger-date-range .range-sep {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 2px;
+}
+.grid-setting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.grid-setting-input {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  width: 58px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 .select-input {
   max-width: 280px;
 }
@@ -1017,12 +1241,12 @@ onMounted(() => {
   margin-bottom: 8px;
   font-size: 15px;
 }
-.chart-grid-2col {
+.chart-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
   gap: 14px;
 }
 .grid-chart-card {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 12px;

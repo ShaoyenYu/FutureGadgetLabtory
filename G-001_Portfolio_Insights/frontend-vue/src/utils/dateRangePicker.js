@@ -106,10 +106,14 @@ function extendIfNeeded() {
   }
 }
 
+const getRangeInputs = field => field.querySelectorAll('input[type=date], input[data-date-input]');
+const getMin = el => el.getAttribute('min') || el.min || '';
+const getMax = el => el.getAttribute('max') || el.max || '';
+
 // Months the list may show: the inputs' own min / max (e.g. max = today), else 2000-01 .. 2100-12
 function monthBounds() {
-  const mins = [cur.from.min, cur.to.min].filter(v => DATE_RE.test(v)).map(keyOf);
-  const maxs = [cur.from.max, cur.to.max].filter(v => DATE_RE.test(v)).map(keyOf);
+  const mins = [getMin(cur.from), getMin(cur.to)].filter(v => DATE_RE.test(v)).map(keyOf);
+  const maxs = [getMax(cur.from), getMax(cur.to)].filter(v => DATE_RE.test(v)).map(keyOf);
   return [mins.length ? Math.max(MIN_KEY, Math.min(...mins)) : MIN_KEY, maxs.length ? Math.min(MAX_KEY, Math.max(...maxs)) : MAX_KEY];
 }
 
@@ -177,7 +181,7 @@ function place() {
 // ---- session ----------------------------------------------------------------------------------
 function open(input) {
   const field = input.closest('.date-range');
-  const [from, to] = field.querySelectorAll('input[type=date]');
+  const [from, to] = getRangeInputs(field);
   if (cur && cur.from === from) { setActive(input === from ? 'from' : 'to'); return; }
   if (cur) close();
   cur = { from, to, active: input === from ? 'from' : 'to', step: 1, orig: { from: from.value, to: to.value }, lo: '', hi: '' };
@@ -191,8 +195,8 @@ function setActive(which) {
   cur.active = which;
   const self = cur[which], other = cur[which === 'from' ? 'to' : 'from'];
   const chained = cur.step === 2 && DATE_RE.test(other.value);
-  cur.lo = [self.min, which === 'to' && chained ? other.value : ''].filter(Boolean).sort().pop() || '';
-  cur.hi = [self.max, which === 'from' && chained ? other.value : ''].filter(Boolean).sort()[0] || '';
+  cur.lo = [getMin(self), which === 'to' && chained ? other.value : ''].filter(Boolean).sort().pop() || '';
+  cur.hi = [getMax(self), which === 'from' && chained ? other.value : ''].filter(Boolean).sort()[0] || '';
   cur.from.classList.toggle('drp-active', which === 'from');
   cur.to.classList.toggle('drp-active', which === 'to');
   roleEl.textContent = which === 'from'
@@ -235,13 +239,17 @@ function close() {
 // ---- wiring -----------------------------------------------------------------------------------
 export function enhanceDateRange(field) {
   if (!panel) build();
-  const inputs = field.querySelectorAll('input[type=date]');
+  const inputs = getRangeInputs(field);
   if (inputs.length !== 2 || field.dataset.drp) return;
   field.dataset.drp = '1';
   for (const input of inputs) {
-    input.addEventListener('click', e => { e.preventDefault(); open(input); });
+    input.addEventListener('click', e => {
+      if (input.type === 'date') e.preventDefault();
+      open(input);
+    });
     input.addEventListener('keydown', e => {
       if ((e.altKey && e.key === 'ArrowDown') || e.key === 'F4') { e.preventDefault(); open(input); }
+      else if (e.key === 'Enter' && cur && (e.target === cur.from || e.target === cur.to)) close();
     });
   }
 }
