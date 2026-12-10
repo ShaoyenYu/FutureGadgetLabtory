@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import os
 
 from fastapi import FastAPI
@@ -8,8 +9,16 @@ from api.fund_data import router as fund_router
 from api.fund_holdings import router as fund_holdings_router
 from api.fund_info import router as fund_name_router
 from api.fund_ledger import router as fund_ledger_router
+from clients.g002_nav import close_pg_pool
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    close_pg_pool()
+
+
+app = FastAPI(lifespan=lifespan)
 
 # Add CORS middleware to allow requests from any origin (useful for development)
 app.add_middleware(

@@ -103,6 +103,7 @@ async def get_fund_data_from_api(code: str, start_date: datetime.date, end_date:
                     all_data.extend(result.get("Data", {}).get("LSJZList") or [])
                 if page_errors:
                     debug_info["page_errors"] = page_errors
+                    return None, f"部分分页获取失败: {'; '.join(page_errors)}", debug_info
 
             if not all_data:
                 return None, "No data found.", debug_info

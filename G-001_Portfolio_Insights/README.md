@@ -1,5 +1,58 @@
 # G-001 Portfolio Insights（基金组合洞察）
 
+## 净值接口 v2 实现与回归（2026-12-10）
+
+**结论：已完成 G-002 PostgreSQL 净值接口 v2（`GET /api/v2/fund/{code}`、`POST /api/v2/portfolio`）并修复 2 项现有回归缺陷；v1 接口保留不动，前端暂未切换。**
+
+### 数据源与兼容性
+
+- 当前 `GET /api/fund/{code}` 和 `POST /api/portfolio` 通过东方财富读取净值；前端组合分析调用后者，仅增加单基金 v2 不会改变页面的数据源。
+- G-002 的 PostgreSQL `public.fund_nav` 已包含 `fund_id`、`date`、`net_asset_value`、`accumulated_asset_value`，可以映射为现有响应的 `fund_code`、`date`、`value`、`cumulative_value`。
+- G-001 的 `services/ledger_sync.py` 已具备 G-002 连接配置读取逻辑，默认读取 `G-002_GateOfBabylon/eastmoney/config.yaml`，支持 `G002_PG_CONFIG_PATH` 覆盖。配置和凭据不能返回给接口调用方。
+- 本次只读核验：27,155,508 条记录、21,547 只基金，日期范围 2010-01-04 至 2026-12-10；单位净值 NULL 为 0 条，累计净值 NULL 为 14,178 条。全表日期范围不代表每只基金的覆盖范围。
+- 基金 `000001`、`110011` 最新记录为 2026-12-10，`015202` 为 2026-12-09；不同基金的披露日期不完全一致。
+- 现有主键索引 `fund_nav_daily_pkey (fund_id, date)` 可支持按代码与日期范围查询，无需为此修改 G-002 表结构。
+
+### v2 接口契约（已实现）
+
+- 新增 `GET /api/v2/fund/{code}` 与 `POST /api/v2/portfolio`，保留现有业务字段与日期升序；代码按字符串处理，保留前导零。
+- `clients/g002_nav.py` 通过 `ThreadedConnectionPool`（`minconn=1, maxconn=8`）在线程池执行参数化只读事务（`BEGIN READ ONLY` + `SET LOCAL statement_timeout = 15000`），组合请求使用 `fund_id = ANY(%s)` 单条批量查询，并在应用关闭时释放连接池。
+- 日期区间包含首尾两天，沿用当前默认近 365 天及未来结束日期截断到服务器当天的规则。
+- 空结果返回 404；数据库不可用返回 503（不回退东方财富、不泄露配置或凭据）。
+- 累计净值缺失保持 `null`；组合点位缺失任一持仓累计净值时 `performance_value` / `normalized_value` 返回 `null`，并由 `portfolio.cumulative_complete` 标记是否完整。
+- `POST /api/v2/portfolio` 支持 `align_mode`：默认 `forward_fill`（从所有持仓均有首条净值的重叠起点起，对滞后基金沿用最近一次已披露净值并在 `carried_forward_codes` 标出，避免虚假回撤），可选 `common_dates`（严格交集日期）。
+- `backend/requirements.txt` 已补齐 `psycopg2-binary`、`PyYAML`。
+
+### 性能对比（1 年 × 30 只基金，2025-12-10 ~ 2026-12-10）
+
+- 抽样 30 只活跃基金共 7,288 条净值，G-002 PostgreSQL 与东方财富 API **30/30 只基金、7,288/7,288 条记录 100% 一致**：
+  - **G-002 批量 SQL（热连/连接池）**：中位 **0.056s**（0.048s–0.071s，相对 v1 加速约 **602×**）
+  - **G-002 批量 SQL（冷连含建连）**：**0.380s**（相对 v1 加速约 **89×**）
+  - **G-002 逐只循环 30 条 SQL（热连）**：**0.462s**
+  - **东方财富 API v1 并发**：**33.696s**
+
+### 回归结果
+
+- 离线回归（`test_fund_data.py` + `test_ledger.py`）：全部通过（含新增 `TestNavV2Endpoints` 与已修复的 2 项原失败用例）。
+- 只读实时集成测试（`test_g002_nav_integration.py`）：全部通过（含主键索引校验、抽样对账及 v2 FastAPI `TestClient` 端到端查询）。
+- 已修复的 2 项原缺陷：
+  1. `parse_fund_records` 兼容 `LJJZ` 为 `None` / `""`，返回 `cumulative_value: null` 而非 500。
+  2. `clients/fund_nav.py` 在多页抓取出现 `page_errors` 时返回明确错误，不再将残缺历史当作成功响应。
+
+在仓库根目录运行离线回归（2 项真实连接测试默认跳过）：
+
+```powershell
+python -B -m unittest discover -s G-001_Portfolio_Insights/backend/tests -v
+```
+
+显式启用只读真实连接测试（需要数据库与东方财富网络访问权限）：
+
+```powershell
+$env:G001_TEST_LIVE_NAV = '1'
+python -B -m unittest discover -s G-001_Portfolio_Insights/backend/tests -p test_g002_nav_integration.py -v
+Remove-Item Env:G001_TEST_LIVE_NAV
+```
+
 未来道具研究所的第一个实验作品。G-001 Portfolio Insights 是一款面向公募基金组合分析与重仓穿透的 Web 应用，基于东方财富接口聚合净值与持仓数据，生成可交互的资产趋势图、风险收益指标以及组合重仓股穿透分析报告。
 
 ## 主要功能
