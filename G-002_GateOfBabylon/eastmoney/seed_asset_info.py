@@ -10,7 +10,7 @@ import psycopg2
 import yaml
 from psycopg2.extras import execute_values
 
-from util.assets import fetch_stock_meta, new_quote_client, resolve_stock_secid
+from util.assets import fetch_market_stock_meta, new_quote_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -130,42 +130,36 @@ def sync_cn_fund_assets_from_fund_info(conn) -> int:
     return updated
 
 
-async def enrich_stock_batch(
+_MARKET_TO_GROUP = {
+    "SH": "CN",
+    "SZ": "CN",
+    "BJ": "CN",
+    "HK": "HK",
+    "US": "US",
+}
+
+
+async def enrich_stock_targets_via_clist(
     targets: List[Tuple[str, Optional[str], Optional[str], Dict[str, Any]]],
     concurrency: int,
 ) -> Tuple[List[Tuple[str, Optional[str], Optional[str], str, str]], int, int]:
-    semaphore = asyncio.Semaphore(concurrency)
-    resolved: List[Tuple[str, str]] = []
-    skipped = 0
-    for asset_id, asset_code, market, external_ids in targets:
-        secid = resolve_stock_secid(asset_code, market, external_ids)
-        if not secid:
-            skipped += 1
-            continue
-        resolved.append((asset_id, secid))
+    groups = sorted({_MARKET_TO_GROUP[(mkt or "").upper()] for _, _, mkt, _ in targets if (mkt or "").upper() in _MARKET_TO_GROUP})
+    if not groups:
+        return [], len(targets), 0
 
-    async def _one(client, asset_id: str, secid: str):
-        async with semaphore:
-            try:
-                meta = await fetch_stock_meta(client, secid)
-                return asset_id, meta, None
-            except Exception as exc:
-                return asset_id, None, str(exc)
+    market_meta: Dict[str, Dict[str, Any]] = {}
+    async with new_quote_client(max_connections=max(concurrency, 8)) as client:
+        for grp in groups:
+            grp_map = await fetch_market_stock_meta(client, grp, concurrency=concurrency)
+            logging.info(f"clist/get {grp} 拉取完成: count={len(grp_map)}")
+            market_meta.update(grp_map)
 
     updates: List[Tuple[str, Optional[str], Optional[str], str, str]] = []
-    errors = 0
-    if not resolved:
-        return updates, skipped, errors
-
-    async with new_quote_client(max_connections=max(concurrency, 10)) as client:
-        results = await asyncio.gather(*[_one(client, aid, secid) for aid, secid in resolved])
-
-    for asset_id, meta, err in results:
-        if err:
-            errors += 1
-            logging.warning(f"asset_id={asset_id} 抓取失败: {err}")
-            continue
+    unmatched = 0
+    for asset_id, _, _, _ in targets:
+        meta = market_meta.get(asset_id)
         if not meta:
+            unmatched += 1
             continue
         updates.append(
             (
@@ -176,7 +170,7 @@ async def enrich_stock_batch(
                 json.dumps(meta.get("extra") or {}, ensure_ascii=False),
             )
         )
-    return updates, skipped, errors
+    return updates, unmatched, 0
 
 
 def update_stock_assets(conn, updates: List[Tuple[str, Optional[str], Optional[str], str, str]]) -> int:
@@ -209,8 +203,8 @@ def parse_args():
     p.add_argument("--all-assets", action="store_true", help="全量补全 public.asset_info 中的 STOCK 标的")
     p.add_argument("--missing-only", action="store_true", help="仅补全 industry IS NULL 的 STOCK 标的")
     p.add_argument("--asset-ids", default=None, help="逗号分隔的 asset_id 列表，用于定向测试")
-    p.add_argument("--concurrency", type=int, default=10, help="并发数，默认 10")
-    p.add_argument("--batch-size", type=int, default=200, help="分批抓取与入库大小，默认 200")
+    p.add_argument("--concurrency", type=int, default=8, help="clist/get 分页并发数，默认 8")
+    p.add_argument("--batch-size", type=int, default=500, help="分批入库大小，默认 500")
     p.add_argument("--dry-run", action="store_true", help="仅抓取和校验，不写入数据库")
     return p.parse_args()
 
@@ -239,24 +233,22 @@ def main():
         logging.info(f"待补全 STOCK 标的数: {len(targets)} (window={start_date}~{end_date})")
 
         total_updated = 0
-        total_skipped = 0
-        total_errors = 0
-        for i in range(0, len(targets), args.batch_size):
-            batch = targets[i:i + args.batch_size]
-            updates, skipped, errors = asyncio.run(enrich_stock_batch(batch, args.concurrency))
-            total_skipped += skipped
-            total_errors += errors
+        if targets:
+            updates, unmatched, errors = asyncio.run(enrich_stock_targets_via_clist(targets, args.concurrency))
+            logging.info(f"匹配完成: matched={len(updates)}/{len(targets)}, unmatched={unmatched}, errors={errors}")
             if args.dry_run:
-                logging.info(f"[dry-run] batch {i // args.batch_size + 1}: fetched={len(updates)}, skipped={skipped}, errors={errors}")
+                logging.info(f"[dry-run] 跳过写库, matched={len(updates)}")
             else:
-                cnt = update_stock_assets(conn, updates)
-                total_updated += cnt
-                logging.info(f"batch {i // args.batch_size + 1} 更新完成: updated={cnt}, skipped={skipped}, errors={errors}")
+                for batch_idx, i in enumerate(range(0, len(updates), args.batch_size), start=1):
+                    chunk = updates[i:i + args.batch_size]
+                    cnt = update_stock_assets(conn, chunk)
+                    total_updated += cnt
+                    logging.info(f"batch {batch_idx} 更新完成: updated={cnt}")
 
         if not args.dry_run:
             fund_updated = sync_cn_fund_assets_from_fund_info(conn)
             logging.info(
-                f"全部完成: stock_updated={total_updated}, fund_synced={fund_updated}, skipped={total_skipped}, errors={total_errors}"
+                f"全部完成: stock_updated={total_updated}, fund_synced={fund_updated}"
             )
     finally:
         conn.close()
