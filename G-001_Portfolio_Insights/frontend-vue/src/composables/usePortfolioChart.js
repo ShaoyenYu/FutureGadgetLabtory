@@ -22,7 +22,7 @@ export const usePortfolioChart = ({ portfolioData, chartMode, chartScale, theme 
     chartInstance = echarts.init(chartEl.value)
     const dates = data.map((item) => item.date)
     const isRaw = chartScale.value === 'raw'
-    const navName = chartMode.value === 'DWJZ' ? 'Unit NAV' : 'Cumulative NAV'
+    const navName = chartMode.value === 'DWJZ' ? 'PR' : 'TR'
     const funds = portfolioData.value?.funds || []
     const hasMissingFunds = Boolean(portfolioData.value?.warnings?.length)
     const valueKey = getPortfolioValueKey(chartMode.value)
@@ -32,8 +32,8 @@ export const usePortfolioChart = ({ portfolioData, chartMode, chartScale, theme 
     const lastIndex = values.findLastIndex(Number.isFinite)
     const drawdownInfo = lastIndex >= 0 ? getPortfolioDrawdownInfo(data, chartMode.value) : null
     const seriesName = isRaw
-      ? `${navName}${funds.length > 1 ? ' (Share-weighted)' : ' (Raw)'}`
-      : `${navName} (Normalized, base = 1)`
+      ? `NAV (${navName}${funds.length > 1 ? ', Share-weighted' : ''})`
+      : `Index (${navName}, Base = 1)`
     const isDark = theme.value === 'dark'
     const axisColor = isDark ? '#cfd7e6' : '#1f2d3d'
     const splitColor = isDark ? '#2f3744' : '#ebeef5'

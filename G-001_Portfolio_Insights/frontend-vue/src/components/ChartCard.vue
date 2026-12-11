@@ -9,22 +9,24 @@ defineProps({
 <template>
   <div class="chart-card">
     <div class="chart-toolbar">
-      <div class="chart-controls" role="group" aria-label="NAV type">
+      <div class="chart-controls" role="group" aria-label="Return basis">
         <button
           class="chip"
           :class="{ active: state.chartMode === 'LJJZ' }"
           :aria-pressed="state.chartMode === 'LJJZ'"
+          title="Total Return (含分红总回报)"
           @click="state.chartMode = 'LJJZ'"
         >
-          Cumulative NAV
+          TR
         </button>
         <button
           class="chip"
           :class="{ active: state.chartMode === 'DWJZ' }"
           :aria-pressed="state.chartMode === 'DWJZ'"
+          title="Price Return (不含分红价格回报)"
           @click="state.chartMode = 'DWJZ'"
         >
-          Unit NAV
+          PR
         </button>
       </div>
       <div class="chart-controls chart-scale-controls" role="group" aria-label="Chart scale">
@@ -32,33 +34,35 @@ defineProps({
           class="chip"
           :class="{ active: state.chartScale === 'normalized' }"
           :aria-pressed="state.chartScale === 'normalized'"
+          title="Normalized Index (Base = 1)"
           @click="state.chartScale = 'normalized'"
         >
-          Normalized
+          Index
         </button>
         <button
           class="chip"
           :class="{ active: state.chartScale === 'raw' }"
           :aria-pressed="state.chartScale === 'raw'"
+          title="Raw Net Asset Value"
           @click="state.chartScale = 'raw'"
         >
-          Raw NAV
+          NAV
         </button>
       </div>
       <div class="chart-metrics">
-        <div>
-          Return Ratio:
+        <div title="Total/Price Return">
+          Return:
           <span :class="getReturnClass(state.metrics.returnRatio)">
             {{ formatReturnPercent(state.metrics.returnRatio) }}
           </span>
         </div>
-        <div>
-          Sharpe Ratio:
+        <div title="Sharpe Ratio (Annualized)">
+          SR:
           <span :class="getReturnClass(state.metrics.sharpe)">
             {{ formatMetric(state.metrics.sharpe) }}
           </span>
         </div>
-        <div>Max Drawdown: {{ formatReturnPercentAbs(state.metrics.drawdown) }}</div>
+        <div title="Max Drawdown">MDD: {{ formatReturnPercentAbs(state.metrics.drawdown) }}</div>
       </div>
     </div>
     <div :ref="state.setChartEl" class="chart"></div>
