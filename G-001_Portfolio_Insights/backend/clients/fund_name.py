@@ -1,13 +1,13 @@
 """Eastmoney client: fund name lookup."""
 import httpx
 
-from clients.common import EASTMONEY_HEADERS
+from clients.common import get_eastmoney_client, get_eastmoney_semaphore
 
 
 async def get_fund_name_from_api(code: str):
     url = f"https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key={code}"
-    headers = dict(EASTMONEY_HEADERS)
-    async with httpx.AsyncClient(timeout=20.0, headers=headers) as client:
+    client = get_eastmoney_client()
+    async with get_eastmoney_semaphore():
         try:
             response = await client.get(url)
             response.raise_for_status()

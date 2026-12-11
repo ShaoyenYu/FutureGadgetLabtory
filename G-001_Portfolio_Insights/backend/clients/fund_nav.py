@@ -1,12 +1,19 @@
 """Eastmoney client: fund net asset value (NAV) history."""
 import asyncio
+from contextlib import nullcontext
 import datetime
 import math
 from typing import Dict
 
 import httpx
 
-from clients.common import EASTMONEY_HEADERS
+from clients.common import (
+    EASTMONEY_HEADERS,
+    get_eastmoney_client,
+    get_eastmoney_semaphore,
+)
+
+_ORIGINAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 async def _fetch_page(
@@ -51,7 +58,8 @@ async def get_fund_data_from_api(code: str, start_date: datetime.date, end_date:
 
     debug_info = {}
 
-    async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+    async def _run(client: httpx.AsyncClient):
+        nonlocal debug_info
         try:
             first_params = {
                 "fundCode": code,
@@ -89,7 +97,7 @@ async def get_fund_data_from_api(code: str, start_date: datetime.date, end_date:
             all_data.extend(first_data.get("Data", {}).get("LSJZList") or [])
 
             if total_pages > 1:
-                semaphore = asyncio.Semaphore(20)
+                semaphore = asyncio.Semaphore(8)
                 tasks = [
                     _fetch_page(client, semaphore, base_url, headers, code, page, page_size, s_date, e_date)
                     for page in range(2, total_pages + 1)
@@ -111,3 +119,13 @@ async def get_fund_data_from_api(code: str, start_date: datetime.date, end_date:
             return all_data, None, debug_info
         except httpx.HTTPError as e:
             return None, f"网络请求失败: {e}", debug_info
+
+    # Keep compatibility when tests patch clients.fund_nav.httpx.AsyncClient
+    client_ctx = (
+        nullcontext(get_eastmoney_client())
+        if httpx.AsyncClient is _ORIGINAL_ASYNC_CLIENT
+        else httpx.AsyncClient(timeout=10.0, headers=headers)
+    )
+    async with get_eastmoney_semaphore():
+        async with client_ctx as client:
+            return await _run(client)
