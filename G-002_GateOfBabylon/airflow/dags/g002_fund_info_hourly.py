@@ -14,6 +14,6 @@ with DAG(
 ) as dag:
     BashOperator(
         task_id="seed_fund_info",
-        bash_command="bash /opt/airflow/g002/scripts/run_fund_info.sh",
+        bash_command="bash /opt/airflow/g002/scripts/run_fund_info.sh ",
         outlets=[FUND_INFO_DATASET],
     )
