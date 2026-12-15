@@ -1,4 +1,5 @@
 eastmoney/.env
+.env
 *.env
 eastmoney/config.yaml
 logs/
