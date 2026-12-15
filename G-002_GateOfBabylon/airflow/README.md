@@ -17,7 +17,7 @@
 - `g002_fund_info`：采集全市场基金列表（`seed_fund_info`）。
 - `g002_fund_nav`：`wait_for_fund_info >> seed_fund_nav`（通过 `ExternalTaskSensor` 等待同周期 `g002_fund_info.seed_fund_info` 成功后执行）。
 - `g002_fund_holding`：`wait_for_fund_info >> seed_fund_holding`（通过 `ExternalTaskSensor` 等待同周期 `g002_fund_info.seed_fund_info` 成功后执行）。
-- `g002_asset_info`：`wait_for_fund_info >> seed_asset_info`（通过 `ExternalTaskSensor` 等待同周期 `g002_fund_info.seed_fund_info` 成功后执行，状态与其他 DAG 隔离）。
+- `g002_asset_info`：`wait_for_fund_holding >> seed_asset_info`（通过 `ExternalTaskSensor` 等待同周期 `g002_fund_holding.seed_fund_holding` 成功后执行，状态与其他 DAG 隔离）。
 
 ## 3. 日常更新流程（远程服务器只 `git pull`）
 1. 在本地修改 `scripts/` 或 `airflow/dags/` 并 `git push`。
