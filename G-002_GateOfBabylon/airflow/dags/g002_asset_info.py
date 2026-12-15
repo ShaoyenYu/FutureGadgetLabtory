@@ -3,7 +3,7 @@ from airflow.operators.bash import BashOperator
 from g002_common import DEFAULT_ARGS, DEFAULT_START_DATE, FUND_INFO_DATASET
 
 with DAG(
-    dag_id="g002_asset_info_hourly",
+    dag_id="g002_asset_info",
     description="G-002 标的元数据采集（依赖 fund_info 完成后调度）",
     default_args=DEFAULT_ARGS,
     schedule=[FUND_INFO_DATASET],

@@ -12,11 +12,9 @@
   - `../eastmoney/config.yaml`：PostgreSQL 业务库连接配置，已加入 `.gitignore`。
   - `${AIRFLOW_DATA_DIR:-/opt/airflow}/{logs,plugins}` 与 Docker volume `postgres-db-volume`：持久化日志与 Airflow 元数据。
 
-## 2. DAG 依赖关系（Dataset 驱动）
-- `g002_fund_info_hourly`（每小时整点 `0 * * * *`）：采集全市场基金列表，完成后产出 `Dataset("g002://fund_info")`。
-- `g002_fund_nav_hourly`（`schedule=[Dataset("g002://fund_info")]`）：在 `fund_info` 完成后自动调度。
-- `g002_fund_holding_hourly`（`schedule=[Dataset("g002://fund_info")]`）：在 `fund_info` 完成后自动调度。
-- `g002_asset_info_hourly`（`schedule=[Dataset("g002://fund_info")]`）：在 `fund_info` 完成后自动调度。
+## 2. DAG 依赖关系
+- `g002_eastmoney_sync`（`0 * * * *`）：`seed_fund_info >> [seed_fund_nav, seed_fund_holding]`，其中 `seed_fund_info` 完成后产出 `Dataset("g002://fund_info")`。
+- `g002_asset_info`（`schedule=[Dataset("g002://fund_info")]`）：在 `seed_fund_info` 完成后自动独立调度，与主链路状态隔离。
 
 ## 3. 日常更新流程（远程服务器只 `git pull`）
 1. 在本地修改 `scripts/` 或 `airflow/dags/` 并 `git push`。
