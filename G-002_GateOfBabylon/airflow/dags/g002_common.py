@@ -1,8 +1,6 @@
 from datetime import timedelta
 import pendulum
-from airflow.datasets import Dataset
-
-FUND_INFO_DATASET = Dataset("g002://fund_info")
+from airflow.sensors.external_task import ExternalTaskSensor
 
 DEFAULT_ARGS = {
     "owner": "g002",
@@ -12,3 +10,17 @@ DEFAULT_ARGS = {
 }
 
 DEFAULT_START_DATE = pendulum.datetime(2026, 12, 15, tz="Asia/Shanghai")
+HOURLY_SCHEDULE = "0 * * * *"
+
+
+def wait_for_fund_info_sensor() -> ExternalTaskSensor:
+    return ExternalTaskSensor(
+        task_id="wait_for_fund_info",
+        external_dag_id="g002_fund_info",
+        external_task_id="seed_fund_info",
+        allowed_states=["success"],
+        failed_states=["failed", "skipped"],
+        mode="reschedule",
+        poke_interval=15,
+        timeout=1800,
+    )
